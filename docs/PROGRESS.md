@@ -2,6 +2,22 @@
 
 > После завершения каждого тикета дописывайте короткую запись сверху: дата, тикет, что сделано и какие файлы затронуты (см. `AGENTS.md`).
 
+## 2026-12-05 — CRM-4 (TOP-8): API заявок (CRUD, канбан/список, быстрые действия, таймлайн и склейка дублей за 1 час)
+- **SQL-запросы и `sqlc` (`backend/internal/db/queries/leads.sql`, `backend/internal/db/queries/contacts.sql` → `backend/internal/db/sqlc/`):**
+  - Добавлены `ListLeadsWithContactFiltered` (фильтрация по `organization_id`, `channel`, `status`, поиск `q` с флагом `search_pii` для исключения утечки PII у `topmd_support`), `GetLeadWithContactByID`, `LockLeadOrgSequence` (`pg_advisory_xact_lock`), `NextLeadCodeNumber`, `TouchLeadUpdatedAt` и `UpsertContactByIGUsername` (плюс сохранение непустых `display_name`/`language` при upsert).
+- **Бизнес-логика, транзакции и автосклейка (`backend/internal/service/leads.go`):**
+  - Реализован `LeadService` с `PgxLeadTxRunner` (`pgx.Tx` + `sqlc.Queries.WithTx`), `ListLeads` (с агрегатами `total_count`, `in_work_count`, `in_work_amount_kzt` по `new+work+cb` и `by_status`), `GetLead` (карточка + `contact` + отсортированный `timeline`), `CreateLead`/`IngestLead`, `UpdateLead` и быстрые действия `TakeLead`, `MarkLeadDone`, `MarkLeadNoCall`.
+  - Автосклейка повторов: при создании заявки (из API или будущих вебхуков) в одной транзакции выполняется нормализация телефона/Instagram, upsert контакта и проверка активной заявки (`new`/`work`/`cb`) того же `contact_id` в той же `organization_id` за последние 60 минут — при совпадении новая карточка не создаётся, событие `"Повторное обращение (склейка)"` дописывается в `lead_events` (`deduplicated: true`); иначе генерируется код `L-XXXX` и пишется стартовое событие.
+  - RBAC и PII: `clinic_operator`/`clinic_admin` — полный доступ строго по своей `organization_id` (и проверка `assignee_id` в своей организации); `topmd_support` — только `GET` для клиник с `support_access = true` со строгим PII Masking и без поиска по PII (`search_pii = false`); `topmd_team` → `403`.
+- **HTTP-слой, подключение и документация:**
+  - Создан `backend/internal/http/leads.go`, подключены роуты `/api/leads`, `/api/leads/{id}`, `/api/leads/{id}/take`, `/api/leads/{id}/done`, `/api/leads/{id}/nocall` в `backend/internal/http/router.go` и `backend/cmd/server/main.go`.
+  - Обновлён `docs/CONTRACTS.md` (матрица RBAC и контракты `/api/leads/*`).
+- **Тесты и проверка (`backend/internal/service/leads_test.go`, `backend/internal/http/leads_test.go`):**
+  - Табличные unit- и HTTP-тесты на фильтры/агрегаты, склейку за 1 час (внутри окна, после 60 мин, для закрытой заявки, между клиниками), откат транзакций при сбое записи `lead_events`, быстрые действия, изоляцию клиник (`rakhat` vs `ndda` → `404`) и PII Masking для `topmd_support`.
+  - Живое QA через `curl` против `topmd-crm-postgres` + `topmd-crm-valkey` (57/57 проверок): проверены все фильтры (`channel`, `status`, `q` по коду/ФИО/телефону/запросу), агрегаты `rakhat` (`84 500 ₸`), создание `L-1042` (`201`), склейка повтора по телефону и Instagram (`200`, `deduplicated: true`), несклейка между клиниками и после закрытой заявки (`done`), `/take`, `PATCH`, `/nocall`, `/done`, рост `timeline` в `psql` (`1 → 6`), изоляция (`404`), PII Masking и отсутствие PII в логах.
+  - По итогам живого QA дополнительно усилена защита PII: редактирование упоминаний ФИО/телефона/`@ig` в `ai_summary`/`need`/`timeline` для `topmd_support` ([leads.go](backend/internal/service/leads.go)) и замена стандартного access-логгера на `PIISafeRequestLogger` без query-строки ([middleware.go](backend/internal/http/middleware.go), [router.go](backend/internal/http/router.go)).
+  - `make check` — `0` ошибок (`sqlc generate && sqlc diff`, `check-tenancy.sh`, `check-no-raw-sql.sh`, `go test -race ./...`, `tsc --noEmit`, `vitest run`).
+
 ## 2026-12-05 — CRM-3 (TOP-7): Авторизация (JWT/Cookie), RBAC, изоляция клиник и PII Masking + Audit Log
 - **Аутентификация и RBAC (`backend/internal/service/auth.go`, `backend/internal/http/middleware.go`, `backend/internal/http/auth.go`):**
   - Реализованы `POST /api/auth/login` (`bcrypt` + HS256 JWT в HttpOnly SameSite=Lax cookie `topmd_session`), `POST /api/auth/logout` и `GET /api/auth/me` (с проверкой `is_active` и поддержкой fallback `Authorization: Bearer`).

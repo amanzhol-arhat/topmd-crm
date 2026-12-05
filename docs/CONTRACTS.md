@@ -12,12 +12,12 @@
   - Auth middleware кладёт `Principal` (`UserID`, `OrganizationID`, `Role`) в `r.Context()`. Для ролей клиник поле/параметр `organization_id` от клиента полностью игнорируется.
 - **Матрица ролей (RBAC):**
 
-| Роль | Контур (`organization_id`) | Контакты / PII | `POST /api/contacts/:id/reveal` | Задачи (`tasks.scope`) | `GET /api/audit-logs` |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `clinic_operator` | Строго свой (`r.Context()`) | Своя клиника, без маскирования | `403 Forbidden` | Только `scope = 'clinic'` своей клиники | `403 Forbidden` |
-| `clinic_admin` | Строго свой (`r.Context()`) | Своя клиника, без маскирования | `403 Forbidden` | Только `scope = 'clinic'` своей клиники | Своя клиника (`200 OK`) |
-| `topmd_team` | Внутренний (`topmd_internal` + проекты внедрения) | `403 Forbidden` (нет доступа к PII пациентов) | `403 Forbidden` | Только `scope = 'internal'` | `403 Forbidden` |
-| `topmd_support` | Клиники с `organizations.settings.support_access = true` | **Строго PII Masking** (`Пациент …0134`, `+7 ••• ••• 0134`, `@••••`) | `200 OK` при валидном `reason` + синхронная запись в `audit_logs` (`403` при `support_access = false`) | `403 Forbidden` | `403 Forbidden` |
+| Роль | Контур (`organization_id`) | Контакты / PII | `POST /api/contacts/:id/reveal` | Заявки (`/api/leads/*`) | Задачи (`tasks.scope`) | `GET /api/audit-logs` |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `clinic_operator` | Строго свой (`r.Context()`) | Своя клиника, без маскирования | `403 Forbidden` | Полный CRUD + быстрые действия по своей клинике | Только `scope = 'clinic'` своей клиники | `403 Forbidden` |
+| `clinic_admin` | Строго свой (`r.Context()`) | Своя клиника, без маскирования | `403 Forbidden` | Полный CRUD + быстрые действия по своей клинике | Только `scope = 'clinic'` своей клиники | Своя клиника (`200 OK`) |
+| `topmd_team` | Внутренний (`topmd_internal` + проекты внедрения) | `403 Forbidden` (нет доступа к PII пациентов) | `403 Forbidden` | `403 Forbidden` | Только `scope = 'internal'` | `403 Forbidden` |
+| `topmd_support` | Клиники с `organizations.settings.support_access = true` | **Строго PII Masking** (`Пациент …0134`, `+7 ••• ••• 0134`, `@••••`) | `200 OK` при валидном `reason` + синхронная запись в `audit_logs` (`403` при `support_access = false`) | Только чтение (`GET`) с PII Masking и без поиска по PII; мутации → `403 Forbidden` | `403 Forbidden` | `403 Forbidden` |
 
 - **Режим источников (`CRM_SOURCE`):**
   - `fixtures` — локальный режим с демо-данными (`rakhat`, `ndda`) без внешних сетевых вызовов.
@@ -42,6 +42,13 @@
 | `GET` | `/api/tasks` | `clinic_operator`, `clinic_admin`, `topmd_team` | Список задач: клиники видят строго `scope = 'clinic'` своей `organization_id`; `topmd_team` — только `scope = 'internal'` | implemented (CRM-3) |
 | `GET` | `/api/tasks/{id}` | `clinic_operator`, `clinic_admin`, `topmd_team` | Задача по ID с проверкой `organization_id` и `scope` (`404` при попытке клиники прочитать `internal` или чужую клинику) | implemented (CRM-3) |
 | `GET` | `/api/audit-logs` | `clinic_admin` | Просмотр последних записей `audit_logs` строго по своей `organization_id` (опц. `?limit=50`, макс. `200`) | implemented (CRM-3) |
+| `GET` | `/api/leads` | `clinic_operator`, `clinic_admin`, `topmd_support` | Список заявок с фильтрами `?channel=all\|voice\|wa\|ig&status=&q=` и агрегатами (`total_count`, `in_work_count`, `in_work_amount_kzt`, `by_status`); для `topmd_support` — PII Masking и только клиники с `support_access = true` | implemented (CRM-4) |
+| `GET` | `/api/leads/{id}` | `clinic_operator`, `clinic_admin`, `topmd_support` | Детальная карточка заявки с `contact`, `ai_summary` и отсортированным массивом `timeline` (`lead_events`) | implemented (CRM-4) |
+| `POST` | `/api/leads` | `clinic_operator`, `clinic_admin` | Создание ручной заявки (`lead_type = 'Вручную'`, автокод `L-XXXX`, upsert контакта) с автосклейкой повторов того же контакта за 1 час в активную заявку (`new`/`work`/`cb`) внутри `pgx.Tx` | implemented (CRM-4) |
+| `PATCH` | `/api/leads/{id}` | `clinic_operator`, `clinic_admin` | Частичное обновление этапа (`new\|work\|cb\|done\|nocall\|ref`), суммы `amount_kzt`, ответственного (строго из той же `organization_id`), запроса `need`, `ai_summary`, `external_ref` + запись в `lead_events` в `pgx.Tx` | implemented (CRM-4) |
+| `POST` | `/api/leads/{id}/take` | `clinic_operator`, `clinic_admin` | Быстрое действие «Взять в работу»: `status = 'work'`, `assignee_id = currentUser`, `assignee_label = full_name` + запись в `lead_events` в `pgx.Tx` | implemented (CRM-4) |
+| `POST` | `/api/leads/{id}/done` | `clinic_operator`, `clinic_admin` | Быстрое действие «Записан»: `status = 'done'` (опц. `{note, external_ref, amount_kzt}`) + запись в `lead_events` в `pgx.Tx` | implemented (CRM-4) |
+| `POST` | `/api/leads/{id}/nocall` | `clinic_operator`, `clinic_admin` | Быстрое действие «Не дозвонились»: `status = 'nocall'` (опц. `{note}`) + запись в `lead_events` в `pgx.Tx` | implemented (CRM-4) |
 
 ### 2.1. Контракт Auth API
 
@@ -76,6 +83,121 @@
     (`reason` — обязательная непустая строка; `organization_id` опционален — если не указан, поиск идёт только среди организаций с `settings.support_access = true`).
   - Response `200 OK`: возвращает раскрытый `contact` (`pii_masked: false`), синхронно записанную строку `audit_log` (`action: "pii.reveal_phone"`, `entity_type: "contact"`, `entity_id: "<contact_uuid>"`, `organization_id`, `user_id`, `created_at`) и `reason`.
   - Errors: `400 Bad Request` (пустой `reason` или невалидный UUID), `403 Forbidden` (роль не `topmd_support` или у клиники отключён `support_access`), `404 Not Found`.
+
+### 2.3. Контракт Leads API (`/api/leads/*`)
+
+- **`GET /api/leads?channel=all|voice|wa|ig&status=&q=`**
+  - Для `clinic_operator` / `clinic_admin` параметр `organization_id` игнорируется, поиск `q` идёт по `code`, `need`, `ai_summary`, `contact.display_name`, `contact.phone`, `contact.ig_username`.
+  - Для `topmd_support` допускается `?organization_id=<org>` (только с `support_access = true`, иначе `403`), контакты возвращаются в режиме PII Masking (`pii_masked: true`), а поиск `q` ограничен не-PII полями (`code`, `need`, `ai_summary`).
+  - Response `200 OK`:
+    ```json
+    {
+      "items": [
+        {
+          "id": "00000000-0000-4000-8000-000000000401",
+          "code": "L-1041",
+          "organization_id": "rakhat",
+          "project_id": "00000000-0000-4000-8000-000000000201",
+          "contact_id": "00000000-0000-4000-8000-000000000301",
+          "channel": "voice",
+          "lead_type": "Ночной перезвон",
+          "status": "new",
+          "need": "Приём терапевта и ОАК утром (филиал Жетысу)",
+          "ai_summary": "Пациентка звонила в 22:40...",
+          "amount_kzt": 15000,
+          "assignee_label": "Бот",
+          "contact": {
+            "id": "00000000-0000-4000-8000-000000000301",
+            "organization_id": "rakhat",
+            "display_name": "Айгуль Нурланова",
+            "phone": "+77015550134",
+            "ig_username": null,
+            "language": "ru",
+            "last_filial": "Жетысу",
+            "pii_masked": false,
+            "created_at": "2026-12-05T16:33:35Z"
+          },
+          "created_at": "2026-12-05T15:48:35Z",
+          "updated_at": "2026-12-05T15:48:35Z"
+        }
+      ],
+      "aggregates": {
+        "total_count": 10,
+        "in_work_count": 7,
+        "in_work_amount_kzt": 84500,
+        "by_status": {
+          "new": { "count": 3, "amount_kzt": 37500 },
+          "work": { "count": 2, "amount_kzt": 32000 },
+          "cb": { "count": 2, "amount_kzt": 15000 },
+          "done": { "count": 1, "amount_kzt": 22000 },
+          "nocall": { "count": 1, "amount_kzt": 8500 },
+          "ref": { "count": 1, "amount_kzt": 0 }
+        }
+      }
+    }
+    ```
+  - Errors: `400 Bad Request` (невалидный `channel`/`status`), `401 Unauthorized`, `403 Forbidden`.
+
+- **`GET /api/leads/{id}`**
+  - Response `200 OK`: поля заявки (`LeadDTO`) + отсортированный по `created_at ASC` массив `timeline`:
+    ```json
+    {
+      "id": "00000000-0000-4000-8000-000000000401",
+      "code": "L-1041",
+      "status": "new",
+      "contact": { "...": "..." },
+      "timeline": [
+        {
+          "id": "...",
+          "lead_id": "00000000-0000-4000-8000-000000000401",
+          "actor_type": "bot",
+          "kind": "Звонок голосового агента",
+          "body": "...",
+          "metadata": {},
+          "created_at": "2026-12-05T15:48:35Z"
+        }
+      ]
+    }
+    ```
+  - Errors: `400 Bad Request` (невалидный UUID), `403 Forbidden`, `404 Not Found` (включая попытку прочитать чужую клинику).
+
+- **`POST /api/leads`** (только `clinic_operator`, `clinic_admin`)
+  - Request:
+    ```json
+    {
+      "display_name": "Асель Кайратова",
+      "phone": "+7 (707) 888-99-00",
+      "channel": "wa",
+      "need": "УЗИ щитовидной железы",
+      "amount_kzt": 11000
+    }
+    ```
+    Также опционально принимаются `contact_id`, `ig_username`, `language`, `last_filial`, `project_id`, `lead_type` (по умолчанию `"Вручную"`), `status` (по умолчанию `"new"`), `ai_summary`, `external_ref`. Поле `organization_id` клиента игнорируется.
+  - Поведение и автосклейка (в одной `pgx.Tx`):
+    - Телефон нормализуется к формату `+7XXXXXXXXXX` (Instagram-ник — к `@lowercase`), выполняется upsert контакта в `contacts`.
+    - Если у того же `contact_id` в той же `organization_id` есть активная заявка (`new`, `work`, `cb`), созданная менее 60 минут назад — новая карточка **не создаётся**, обновляется `updated_at`, дописывается событие `"Повторное обращение (склейка)"` в `lead_events`, возвращается `200 OK` с `"deduplicated": true`.
+    - Иначе генерируется следующий код `L-XXXX`, создаётся заявка и стартовое событие `"Создание заявки"`, возвращается `201 Created` с `"deduplicated": false`.
+  - Errors: `400 Bad Request`, `403 Forbidden`, `404 Not Found` (если передан несуществующий `contact_id`).
+
+- **`PATCH /api/leads/{id}`** (только `clinic_operator`, `clinic_admin`)
+  - Request (любой непустой набор полей):
+    ```json
+    {
+      "status": "cb",
+      "amount_kzt": 16000,
+      "assignee_id": "00000000-0000-4000-8000-000000000101",
+      "need": "УЗИ + анализы"
+    }
+    ```
+  - Валидирует, что `assignee_id` принадлежит той же `organization_id`, обновляет заявку и пишет событие в `lead_events` в одной `pgx.Tx`.
+  - Response `200 OK`: `LeadDetailDTO` с обновлённым `timeline`.
+  - Errors: `400 Bad Request`, `403 Forbidden`, `404 Not Found`.
+
+- **Быстрые действия** (только `clinic_operator`, `clinic_admin`, в `pgx.Tx` + запись в `lead_events`):
+  - `POST /api/leads/{id}/take` — переводит в `status = 'work'`, назначает `assignee_id` / `assignee_label` текущего пользователя.
+  - `POST /api/leads/{id}/done` — переводит в `status = 'done'` (опц. тело `{"note": "...", "external_ref": "...", "amount_kzt": 15000}`).
+  - `POST /api/leads/{id}/nocall` — переводит в `status = 'nocall'` (опц. тело `{"note": "..."}`).
+  - Response `200 OK`: `LeadDetailDTO` с обновлённым `timeline`.
 
 ---
 

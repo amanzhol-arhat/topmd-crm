@@ -273,13 +273,56 @@ func (q *Queries) UpsertContactByID(ctx context.Context, arg UpsertContactByIDPa
 	return i, err
 }
 
+const upsertContactByIGUsername = `-- name: UpsertContactByIGUsername :one
+INSERT INTO contacts (organization_id, display_name, phone, ig_username, language, last_filial)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (organization_id, ig_username) DO UPDATE
+SET display_name = CASE WHEN EXCLUDED.display_name <> '' THEN EXCLUDED.display_name ELSE contacts.display_name END,
+    phone = COALESCE(EXCLUDED.phone, contacts.phone),
+    language = CASE WHEN EXCLUDED.language <> '' THEN EXCLUDED.language ELSE contacts.language END,
+    last_filial = COALESCE(EXCLUDED.last_filial, contacts.last_filial)
+RETURNING id, organization_id, display_name, phone, ig_username, language, last_filial, created_at
+`
+
+type UpsertContactByIGUsernameParams struct {
+	OrganizationID string  `json:"organization_id"`
+	DisplayName    string  `json:"display_name"`
+	Phone          *string `json:"phone"`
+	IgUsername     *string `json:"ig_username"`
+	Language       string  `json:"language"`
+	LastFilial     *string `json:"last_filial"`
+}
+
+func (q *Queries) UpsertContactByIGUsername(ctx context.Context, arg UpsertContactByIGUsernameParams) (Contact, error) {
+	row := q.db.QueryRow(ctx, upsertContactByIGUsername,
+		arg.OrganizationID,
+		arg.DisplayName,
+		arg.Phone,
+		arg.IgUsername,
+		arg.Language,
+		arg.LastFilial,
+	)
+	var i Contact
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.DisplayName,
+		&i.Phone,
+		&i.IgUsername,
+		&i.Language,
+		&i.LastFilial,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const upsertContactByPhone = `-- name: UpsertContactByPhone :one
 INSERT INTO contacts (organization_id, display_name, phone, ig_username, language, last_filial)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (organization_id, phone) DO UPDATE
-SET display_name = EXCLUDED.display_name,
+SET display_name = CASE WHEN EXCLUDED.display_name <> '' THEN EXCLUDED.display_name ELSE contacts.display_name END,
     ig_username = COALESCE(EXCLUDED.ig_username, contacts.ig_username),
-    language = EXCLUDED.language,
+    language = CASE WHEN EXCLUDED.language <> '' THEN EXCLUDED.language ELSE contacts.language END,
     last_filial = COALESCE(EXCLUDED.last_filial, contacts.last_filial)
 RETURNING id, organization_id, display_name, phone, ig_username, language, last_filial, created_at
 `

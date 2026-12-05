@@ -40,9 +40,19 @@ RETURNING id, organization_id, display_name, phone, ig_username, language, last_
 INSERT INTO contacts (organization_id, display_name, phone, ig_username, language, last_filial)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (organization_id, phone) DO UPDATE
-SET display_name = EXCLUDED.display_name,
+SET display_name = CASE WHEN EXCLUDED.display_name <> '' THEN EXCLUDED.display_name ELSE contacts.display_name END,
     ig_username = COALESCE(EXCLUDED.ig_username, contacts.ig_username),
-    language = EXCLUDED.language,
+    language = CASE WHEN EXCLUDED.language <> '' THEN EXCLUDED.language ELSE contacts.language END,
+    last_filial = COALESCE(EXCLUDED.last_filial, contacts.last_filial)
+RETURNING id, organization_id, display_name, phone, ig_username, language, last_filial, created_at;
+
+-- name: UpsertContactByIGUsername :one
+INSERT INTO contacts (organization_id, display_name, phone, ig_username, language, last_filial)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (organization_id, ig_username) DO UPDATE
+SET display_name = CASE WHEN EXCLUDED.display_name <> '' THEN EXCLUDED.display_name ELSE contacts.display_name END,
+    phone = COALESCE(EXCLUDED.phone, contacts.phone),
+    language = CASE WHEN EXCLUDED.language <> '' THEN EXCLUDED.language ELSE contacts.language END,
     last_filial = COALESCE(EXCLUDED.last_filial, contacts.last_filial)
 RETURNING id, organization_id, display_name, phone, ig_username, language, last_filial, created_at;
 

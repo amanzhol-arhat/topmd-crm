@@ -19,6 +19,7 @@ type RouterOptions struct {
 	Auth         *service.AuthService
 	Contacts     *service.ContactService
 	Tasks        *service.TaskService
+	Leads        *service.LeadService
 	CookieSecure bool
 	StaticDir    string
 }
@@ -28,7 +29,7 @@ func NewRouter(opts RouterOptions) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
-	r.Use(middleware.Logger)
+	r.Use(PIISafeRequestLogger)
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Timeout(30 * time.Second))
 
@@ -39,6 +40,7 @@ func NewRouter(opts RouterOptions) http.Handler {
 	ah := &authHandler{svc: opts.Auth, cookieSecure: opts.CookieSecure}
 	ch := &contactHandler{svc: opts.Contacts}
 	th := &taskHandler{svc: opts.Tasks}
+	lh := &leadHandler{svc: opts.Leads}
 
 	r.Route("/api", func(api chi.Router) {
 		api.Post("/auth/login", ah.Login)
@@ -72,6 +74,26 @@ func NewRouter(opts RouterOptions) http.Handler {
 
 			authed.With(RequireRoles(service.RoleClinicAdmin)).
 				Get("/audit-logs", ch.ListAuditLogs)
+
+			authed.With(RequireRoles(
+				service.RoleClinicOperator,
+				service.RoleClinicAdmin,
+				service.RoleTopMDSupport,
+			)).Group(func(lr chi.Router) {
+				lr.Get("/leads", lh.List)
+				lr.Get("/leads/{id}", lh.Get)
+			})
+
+			authed.With(RequireRoles(
+				service.RoleClinicOperator,
+				service.RoleClinicAdmin,
+			)).Group(func(lr chi.Router) {
+				lr.Post("/leads", lh.Create)
+				lr.Patch("/leads/{id}", lh.Update)
+				lr.Post("/leads/{id}/take", lh.Take)
+				lr.Post("/leads/{id}/done", lh.Done)
+				lr.Post("/leads/{id}/nocall", lh.NoCall)
+			})
 		})
 	})
 

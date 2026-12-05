@@ -4,6 +4,15 @@ SELECT id, code, organization_id, project_id, contact_id, channel, lead_type, st
 FROM leads
 WHERE id = $1 AND organization_id = $2;
 
+-- name: GetLeadWithContactByID :one
+SELECT l.id, l.code, l.organization_id, l.project_id, l.contact_id, l.channel, l.lead_type, l.status,
+       l.need, l.ai_summary, l.amount_kzt, l.assignee_id, l.assignee_label, l.external_ref, l.created_at, l.updated_at,
+       c.display_name AS contact_display_name, c.phone AS contact_phone, c.ig_username AS contact_ig_username,
+       c.language AS contact_language, c.last_filial AS contact_last_filial, c.created_at AS contact_created_at
+FROM leads l
+JOIN contacts c ON c.id = l.contact_id AND c.organization_id = l.organization_id
+WHERE l.id = $1 AND l.organization_id = $2;
+
 -- name: GetLeadByCode :one
 SELECT id, code, organization_id, project_id, contact_id, channel, lead_type, status,
        need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
@@ -16,6 +25,62 @@ SELECT id, code, organization_id, project_id, contact_id, channel, lead_type, st
 FROM leads
 WHERE organization_id = $1
 ORDER BY created_at DESC;
+
+-- name: ListLeadsWithContactFiltered :many
+SELECT l.id, l.code, l.organization_id, l.project_id, l.contact_id, l.channel, l.lead_type, l.status,
+       l.need, l.ai_summary, l.amount_kzt, l.assignee_id, l.assignee_label, l.external_ref, l.created_at, l.updated_at,
+       c.display_name AS contact_display_name, c.phone AS contact_phone, c.ig_username AS contact_ig_username,
+       c.language AS contact_language, c.last_filial AS contact_last_filial, c.created_at AS contact_created_at
+FROM leads l
+JOIN contacts c ON c.id = l.contact_id AND c.organization_id = l.organization_id
+WHERE l.organization_id = sqlc.arg(organization_id)
+  AND (sqlc.arg(channel)::text = '' OR l.channel = sqlc.arg(channel)::text)
+  AND (sqlc.arg(status)::text = '' OR l.status = sqlc.arg(status)::text)
+  AND (
+      sqlc.arg(query)::text = ''
+      OR l.code ILIKE '%' || sqlc.arg(query)::text || '%'
+      OR l.need ILIKE '%' || sqlc.arg(query)::text || '%'
+      OR l.ai_summary ILIKE '%' || sqlc.arg(query)::text || '%'
+      OR (
+          sqlc.arg(search_pii)::boolean
+          AND (
+              c.display_name ILIKE '%' || sqlc.arg(query)::text || '%'
+              OR COALESCE(c.phone, '') ILIKE '%' || sqlc.arg(query)::text || '%'
+              OR COALESCE(c.ig_username, '') ILIKE '%' || sqlc.arg(query)::text || '%'
+          )
+      )
+  )
+ORDER BY l.created_at DESC;
+
+-- name: LockLeadOrgSequence :exec
+SELECT pg_advisory_xact_lock(hashtext('leads_org:' || sqlc.arg(organization_id)::text))
+FROM organizations
+WHERE id = sqlc.arg(organization_id)::text;
+
+-- name: NextLeadCodeNumber :one
+SELECT (
+    GREATEST(
+        1000,
+        COALESCE(
+            MAX(
+                CASE
+                    WHEN code ~ '^L-[0-9]+$' THEN SUBSTRING(code FROM 3)::integer
+                    ELSE 0
+                END
+            ),
+            1000
+        )
+    ) + 1
+)::integer AS next_num
+FROM leads
+WHERE organization_id = $1;
+
+-- name: TouchLeadUpdatedAt :one
+UPDATE leads
+SET updated_at = now()
+WHERE id = $1 AND organization_id = $2
+RETURNING id, code, organization_id, project_id, contact_id, channel, lead_type, status,
+          need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at;
 
 -- name: ListLeadsByOrgAndStatus :many
 SELECT id, code, organization_id, project_id, contact_id, channel, lead_type, status,

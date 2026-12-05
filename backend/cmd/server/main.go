@@ -70,11 +70,13 @@ func main() {
 		authSvc    *service.AuthService
 		contactSvc *service.ContactService
 		taskSvc    *service.TaskService
+		leadSvc    *service.LeadService
 	)
 	if queries != nil {
 		authSvc = service.NewAuthService(queries, jwtSecret, service.DefaultTokenTTL)
 		contactSvc = service.NewContactService(queries, logger)
 		taskSvc = service.NewTaskService(queries)
+		leadSvc = service.NewLeadService(queries, service.NewPgxLeadTxRunner(pool, queries), logger)
 	}
 
 	router := httpapi.NewRouter(httpapi.RouterOptions{
@@ -82,6 +84,7 @@ func main() {
 		Auth:         authSvc,
 		Contacts:     contactSvc,
 		Tasks:        taskSvc,
+		Leads:        leadSvc,
 		CookieSecure: cookieSecure,
 		StaticDir:    staticDir,
 	})

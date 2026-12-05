@@ -246,6 +246,76 @@ func (q *Queries) GetLeadByID(ctx context.Context, arg GetLeadByIDParams) (Lead,
 	return i, err
 }
 
+const getLeadWithContactByID = `-- name: GetLeadWithContactByID :one
+SELECT l.id, l.code, l.organization_id, l.project_id, l.contact_id, l.channel, l.lead_type, l.status,
+       l.need, l.ai_summary, l.amount_kzt, l.assignee_id, l.assignee_label, l.external_ref, l.created_at, l.updated_at,
+       c.display_name AS contact_display_name, c.phone AS contact_phone, c.ig_username AS contact_ig_username,
+       c.language AS contact_language, c.last_filial AS contact_last_filial, c.created_at AS contact_created_at
+FROM leads l
+JOIN contacts c ON c.id = l.contact_id AND c.organization_id = l.organization_id
+WHERE l.id = $1 AND l.organization_id = $2
+`
+
+type GetLeadWithContactByIDParams struct {
+	ID             pgtype.UUID `json:"id"`
+	OrganizationID string      `json:"organization_id"`
+}
+
+type GetLeadWithContactByIDRow struct {
+	ID                 pgtype.UUID        `json:"id"`
+	Code               string             `json:"code"`
+	OrganizationID     string             `json:"organization_id"`
+	ProjectID          pgtype.UUID        `json:"project_id"`
+	ContactID          pgtype.UUID        `json:"contact_id"`
+	Channel            string             `json:"channel"`
+	LeadType           string             `json:"lead_type"`
+	Status             string             `json:"status"`
+	Need               string             `json:"need"`
+	AiSummary          string             `json:"ai_summary"`
+	AmountKzt          int32              `json:"amount_kzt"`
+	AssigneeID         pgtype.UUID        `json:"assignee_id"`
+	AssigneeLabel      string             `json:"assignee_label"`
+	ExternalRef        *string            `json:"external_ref"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	ContactDisplayName string             `json:"contact_display_name"`
+	ContactPhone       *string            `json:"contact_phone"`
+	ContactIgUsername  *string            `json:"contact_ig_username"`
+	ContactLanguage    string             `json:"contact_language"`
+	ContactLastFilial  *string            `json:"contact_last_filial"`
+	ContactCreatedAt   pgtype.Timestamptz `json:"contact_created_at"`
+}
+
+func (q *Queries) GetLeadWithContactByID(ctx context.Context, arg GetLeadWithContactByIDParams) (GetLeadWithContactByIDRow, error) {
+	row := q.db.QueryRow(ctx, getLeadWithContactByID, arg.ID, arg.OrganizationID)
+	var i GetLeadWithContactByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.Code,
+		&i.OrganizationID,
+		&i.ProjectID,
+		&i.ContactID,
+		&i.Channel,
+		&i.LeadType,
+		&i.Status,
+		&i.Need,
+		&i.AiSummary,
+		&i.AmountKzt,
+		&i.AssigneeID,
+		&i.AssigneeLabel,
+		&i.ExternalRef,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ContactDisplayName,
+		&i.ContactPhone,
+		&i.ContactIgUsername,
+		&i.ContactLanguage,
+		&i.ContactLastFilial,
+		&i.ContactCreatedAt,
+	)
+	return i, err
+}
+
 const listLeadEventsByLead = `-- name: ListLeadEventsByLead :many
 SELECT le.id, le.lead_id, le.actor_type, le.actor_id, le.kind, le.body, le.metadata, le.created_at
 FROM lead_events le
@@ -381,6 +451,189 @@ func (q *Queries) ListLeadsByOrgAndStatus(ctx context.Context, arg ListLeadsByOr
 		return nil, err
 	}
 	return items, nil
+}
+
+const listLeadsWithContactFiltered = `-- name: ListLeadsWithContactFiltered :many
+SELECT l.id, l.code, l.organization_id, l.project_id, l.contact_id, l.channel, l.lead_type, l.status,
+       l.need, l.ai_summary, l.amount_kzt, l.assignee_id, l.assignee_label, l.external_ref, l.created_at, l.updated_at,
+       c.display_name AS contact_display_name, c.phone AS contact_phone, c.ig_username AS contact_ig_username,
+       c.language AS contact_language, c.last_filial AS contact_last_filial, c.created_at AS contact_created_at
+FROM leads l
+JOIN contacts c ON c.id = l.contact_id AND c.organization_id = l.organization_id
+WHERE l.organization_id = $1
+  AND ($2::text = '' OR l.channel = $2::text)
+  AND ($3::text = '' OR l.status = $3::text)
+  AND (
+      $4::text = ''
+      OR l.code ILIKE '%' || $4::text || '%'
+      OR l.need ILIKE '%' || $4::text || '%'
+      OR l.ai_summary ILIKE '%' || $4::text || '%'
+      OR (
+          $5::boolean
+          AND (
+              c.display_name ILIKE '%' || $4::text || '%'
+              OR COALESCE(c.phone, '') ILIKE '%' || $4::text || '%'
+              OR COALESCE(c.ig_username, '') ILIKE '%' || $4::text || '%'
+          )
+      )
+  )
+ORDER BY l.created_at DESC
+`
+
+type ListLeadsWithContactFilteredParams struct {
+	OrganizationID string `json:"organization_id"`
+	Channel        string `json:"channel"`
+	Status         string `json:"status"`
+	Query          string `json:"query"`
+	SearchPii      bool   `json:"search_pii"`
+}
+
+type ListLeadsWithContactFilteredRow struct {
+	ID                 pgtype.UUID        `json:"id"`
+	Code               string             `json:"code"`
+	OrganizationID     string             `json:"organization_id"`
+	ProjectID          pgtype.UUID        `json:"project_id"`
+	ContactID          pgtype.UUID        `json:"contact_id"`
+	Channel            string             `json:"channel"`
+	LeadType           string             `json:"lead_type"`
+	Status             string             `json:"status"`
+	Need               string             `json:"need"`
+	AiSummary          string             `json:"ai_summary"`
+	AmountKzt          int32              `json:"amount_kzt"`
+	AssigneeID         pgtype.UUID        `json:"assignee_id"`
+	AssigneeLabel      string             `json:"assignee_label"`
+	ExternalRef        *string            `json:"external_ref"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	ContactDisplayName string             `json:"contact_display_name"`
+	ContactPhone       *string            `json:"contact_phone"`
+	ContactIgUsername  *string            `json:"contact_ig_username"`
+	ContactLanguage    string             `json:"contact_language"`
+	ContactLastFilial  *string            `json:"contact_last_filial"`
+	ContactCreatedAt   pgtype.Timestamptz `json:"contact_created_at"`
+}
+
+func (q *Queries) ListLeadsWithContactFiltered(ctx context.Context, arg ListLeadsWithContactFilteredParams) ([]ListLeadsWithContactFilteredRow, error) {
+	rows, err := q.db.Query(ctx, listLeadsWithContactFiltered,
+		arg.OrganizationID,
+		arg.Channel,
+		arg.Status,
+		arg.Query,
+		arg.SearchPii,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListLeadsWithContactFilteredRow{}
+	for rows.Next() {
+		var i ListLeadsWithContactFilteredRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Code,
+			&i.OrganizationID,
+			&i.ProjectID,
+			&i.ContactID,
+			&i.Channel,
+			&i.LeadType,
+			&i.Status,
+			&i.Need,
+			&i.AiSummary,
+			&i.AmountKzt,
+			&i.AssigneeID,
+			&i.AssigneeLabel,
+			&i.ExternalRef,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ContactDisplayName,
+			&i.ContactPhone,
+			&i.ContactIgUsername,
+			&i.ContactLanguage,
+			&i.ContactLastFilial,
+			&i.ContactCreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockLeadOrgSequence = `-- name: LockLeadOrgSequence :exec
+SELECT pg_advisory_xact_lock(hashtext('leads_org:' || $1::text))
+FROM organizations
+WHERE id = $1::text
+`
+
+func (q *Queries) LockLeadOrgSequence(ctx context.Context, organizationID string) error {
+	_, err := q.db.Exec(ctx, lockLeadOrgSequence, organizationID)
+	return err
+}
+
+const nextLeadCodeNumber = `-- name: NextLeadCodeNumber :one
+SELECT (
+    GREATEST(
+        1000,
+        COALESCE(
+            MAX(
+                CASE
+                    WHEN code ~ '^L-[0-9]+$' THEN SUBSTRING(code FROM 3)::integer
+                    ELSE 0
+                END
+            ),
+            1000
+        )
+    ) + 1
+)::integer AS next_num
+FROM leads
+WHERE organization_id = $1
+`
+
+func (q *Queries) NextLeadCodeNumber(ctx context.Context, organizationID string) (int32, error) {
+	row := q.db.QueryRow(ctx, nextLeadCodeNumber, organizationID)
+	var next_num int32
+	err := row.Scan(&next_num)
+	return next_num, err
+}
+
+const touchLeadUpdatedAt = `-- name: TouchLeadUpdatedAt :one
+UPDATE leads
+SET updated_at = now()
+WHERE id = $1 AND organization_id = $2
+RETURNING id, code, organization_id, project_id, contact_id, channel, lead_type, status,
+          need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
+`
+
+type TouchLeadUpdatedAtParams struct {
+	ID             pgtype.UUID `json:"id"`
+	OrganizationID string      `json:"organization_id"`
+}
+
+func (q *Queries) TouchLeadUpdatedAt(ctx context.Context, arg TouchLeadUpdatedAtParams) (Lead, error) {
+	row := q.db.QueryRow(ctx, touchLeadUpdatedAt, arg.ID, arg.OrganizationID)
+	var i Lead
+	err := row.Scan(
+		&i.ID,
+		&i.Code,
+		&i.OrganizationID,
+		&i.ProjectID,
+		&i.ContactID,
+		&i.Channel,
+		&i.LeadType,
+		&i.Status,
+		&i.Need,
+		&i.AiSummary,
+		&i.AmountKzt,
+		&i.AssigneeID,
+		&i.AssigneeLabel,
+		&i.ExternalRef,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const updateLead = `-- name: UpdateLead :one
