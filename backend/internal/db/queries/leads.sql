@@ -1,0 +1,123 @@
+-- name: GetLeadByID :one
+SELECT id, code, organization_id, project_id, contact_id, channel, lead_type, status,
+       need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
+FROM leads
+WHERE id = $1 AND organization_id = $2;
+
+-- name: GetLeadByCode :one
+SELECT id, code, organization_id, project_id, contact_id, channel, lead_type, status,
+       need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
+FROM leads
+WHERE organization_id = $1 AND code = $2;
+
+-- name: ListLeadsByOrg :many
+SELECT id, code, organization_id, project_id, contact_id, channel, lead_type, status,
+       need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
+FROM leads
+WHERE organization_id = $1
+ORDER BY created_at DESC;
+
+-- name: ListLeadsByOrgAndStatus :many
+SELECT id, code, organization_id, project_id, contact_id, channel, lead_type, status,
+       need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
+FROM leads
+WHERE organization_id = $1 AND status = $2
+ORDER BY created_at DESC;
+
+-- name: FindRecentActiveLeadByContact :one
+SELECT id, code, organization_id, project_id, contact_id, channel, lead_type, status,
+       need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
+FROM leads
+WHERE organization_id = $1
+  AND contact_id = $2
+  AND status IN ('new', 'work', 'cb')
+  AND created_at >= $3
+ORDER BY created_at DESC
+LIMIT 1;
+
+-- name: CreateLead :one
+INSERT INTO leads (
+    code, organization_id, project_id, contact_id, channel, lead_type, status,
+    need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+RETURNING id, code, organization_id, project_id, contact_id, channel, lead_type, status,
+          need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at;
+
+-- name: UpsertLeadByCode :one
+INSERT INTO leads (
+    id, code, organization_id, project_id, contact_id, channel, lead_type, status,
+    need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+ON CONFLICT (organization_id, code) DO UPDATE
+SET project_id = EXCLUDED.project_id,
+    contact_id = EXCLUDED.contact_id,
+    channel = EXCLUDED.channel,
+    lead_type = EXCLUDED.lead_type,
+    status = EXCLUDED.status,
+    need = EXCLUDED.need,
+    ai_summary = EXCLUDED.ai_summary,
+    amount_kzt = EXCLUDED.amount_kzt,
+    assignee_id = EXCLUDED.assignee_id,
+    assignee_label = EXCLUDED.assignee_label,
+    external_ref = EXCLUDED.external_ref,
+    updated_at = EXCLUDED.updated_at
+RETURNING id, code, organization_id, project_id, contact_id, channel, lead_type, status,
+          need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at;
+
+-- name: UpdateLead :one
+UPDATE leads
+SET status = $3,
+    need = $4,
+    ai_summary = $5,
+    amount_kzt = $6,
+    assignee_id = $7,
+    assignee_label = $8,
+    external_ref = $9,
+    updated_at = now()
+WHERE id = $1 AND organization_id = $2
+RETURNING id, code, organization_id, project_id, contact_id, channel, lead_type, status,
+          need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at;
+
+-- name: UpdateLeadStatus :one
+UPDATE leads
+SET status = $3,
+    assignee_id = COALESCE($4, assignee_id),
+    assignee_label = CASE WHEN sqlc.arg(assignee_label)::text <> '' THEN sqlc.arg(assignee_label)::text ELSE assignee_label END,
+    updated_at = now()
+WHERE id = $1 AND organization_id = $2
+RETURNING id, code, organization_id, project_id, contact_id, channel, lead_type, status,
+          need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at;
+
+-- name: DeleteLead :exec
+DELETE FROM leads
+WHERE id = $1 AND organization_id = $2;
+
+-- name: ListLeadEventsByLead :many
+SELECT le.id, le.lead_id, le.actor_type, le.actor_id, le.kind, le.body, le.metadata, le.created_at
+FROM lead_events le
+JOIN leads l ON l.id = le.lead_id
+WHERE le.lead_id = $1 AND l.organization_id = $2
+ORDER BY le.created_at ASC;
+
+-- name: CreateLeadEvent :one
+INSERT INTO lead_events (lead_id, actor_type, actor_id, kind, body, metadata)
+SELECT l.id, $3, $4, $5, $6, $7
+FROM leads l
+WHERE l.id = $1 AND l.organization_id = $2
+RETURNING id, lead_id, actor_type, actor_id, kind, body, metadata, created_at;
+
+-- name: UpsertLeadEvent :one
+INSERT INTO lead_events (id, lead_id, actor_type, actor_id, kind, body, metadata, created_at)
+SELECT sqlc.arg(id), l.id, sqlc.arg(actor_type), sqlc.arg(actor_id), sqlc.arg(kind), sqlc.arg(body), sqlc.arg(metadata), sqlc.arg(created_at)
+FROM leads l
+WHERE l.id = sqlc.arg(lead_id) AND l.organization_id = sqlc.arg(organization_id)
+ON CONFLICT (id) DO UPDATE
+SET actor_type = EXCLUDED.actor_type,
+    actor_id = EXCLUDED.actor_id,
+    kind = EXCLUDED.kind,
+    body = EXCLUDED.body,
+    metadata = EXCLUDED.metadata,
+    created_at = EXCLUDED.created_at
+RETURNING id, lead_id, actor_type, actor_id, kind, body, metadata, created_at;

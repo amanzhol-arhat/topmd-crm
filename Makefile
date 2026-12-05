@@ -1,4 +1,6 @@
-.PHONY: up down migrate sqlc sensors test-be test-fe check e2e
+.PHONY: up down migrate migrate-down seed sqlc sensors test-be test-fe check e2e
+
+DATABASE_URL ?= postgres://topmd:topmd@localhost:5433/topmd_crm?sslmode=disable
 
 up:
 	docker compose up -d postgres valkey
@@ -8,6 +10,12 @@ down:
 
 migrate:
 	goose -dir backend/migrations postgres "$(DATABASE_URL)" up
+
+migrate-down:
+	goose -dir backend/migrations postgres "$(DATABASE_URL)" down
+
+seed:
+	cd backend && DATABASE_URL="$(DATABASE_URL)" go run ./cmd/seed
 
 sqlc:
 	cd backend && sqlc generate && sqlc diff

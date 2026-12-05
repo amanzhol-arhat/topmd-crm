@@ -2,7 +2,7 @@
 CREATE TABLE organizations (
     id          TEXT PRIMARY KEY, -- 'rakhat', 'ndda', 'topmd_internal'
     name        TEXT NOT NULL,
-    settings    JSONB NOT NULL DEFAULT '{}', -- рабочие часы, включён ли support-доступ
+    settings    JSONB NOT NULL DEFAULT '{}', -- рабочие часы, филиалы, включён ли support-доступ
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -17,6 +17,7 @@ CREATE TABLE users (
     is_active       BOOLEAN NOT NULL DEFAULT true,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE INDEX idx_users_org ON users (organization_id);
 
 -- 3. Проекты внедрения (вкладка «Проекты»)
 CREATE TABLE projects (
@@ -30,6 +31,7 @@ CREATE TABLE projects (
     next_step       TEXT NOT NULL DEFAULT '',
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE INDEX idx_projects_org ON projects (organization_id, created_at DESC);
 
 -- 4. Единая база контактов (задел под v2 + склейка дублей)
 CREATE TABLE contacts (
@@ -94,6 +96,7 @@ CREATE TABLE dialogs (
     last_message_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (organization_id, channel, external_chat_id)
 );
+CREATE INDEX idx_dialogs_org_last_msg ON dialogs (organization_id, last_message_at DESC);
 
 CREATE TABLE messages (
     id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -103,6 +106,7 @@ CREATE TABLE messages (
     body        TEXT NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE INDEX idx_messages_dialog ON messages (dialog_id, created_at ASC);
 
 -- 8. Задачи (с разделением видимости clinic / internal)
 CREATE TABLE tasks (
@@ -118,6 +122,7 @@ CREATE TABLE tasks (
     is_done         BOOLEAN NOT NULL DEFAULT false,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE INDEX idx_tasks_org_scope ON tasks (organization_id, scope, is_done, due_at ASC);
 
 -- 9. Аудит-лог доступа к персональным данным (PII)
 CREATE TABLE audit_logs (
@@ -129,6 +134,7 @@ CREATE TABLE audit_logs (
     entity_id       TEXT NOT NULL,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE INDEX idx_audit_logs_org ON audit_logs (organization_id, created_at DESC);
 
 -- 10. Задел под v2: База знаний, Документы, Правила автоматизации
 CREATE TABLE kb_items (
@@ -139,6 +145,7 @@ CREATE TABLE kb_items (
     content         JSONB NOT NULL DEFAULT '{}',
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE INDEX idx_kb_items_org_cat ON kb_items (organization_id, category);
 
 CREATE TABLE documents (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -149,6 +156,7 @@ CREATE TABLE documents (
     allowed_roles   TEXT[] NOT NULL DEFAULT '{}',
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE INDEX idx_documents_org ON documents (organization_id, created_at DESC);
 
 CREATE TABLE automation_rules (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -159,3 +167,4 @@ CREATE TABLE automation_rules (
     is_active       BOOLEAN NOT NULL DEFAULT true,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE INDEX idx_automation_rules_org ON automation_rules (organization_id, is_active);

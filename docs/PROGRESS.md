@@ -2,6 +2,30 @@
 
 > После завершения каждого тикета дописывайте короткую запись сверху: дата, тикет, что сделано и какие файлы затронуты (см. `AGENTS.md`).
 
+## 2026-12-05 — CRM-2 (TOP-6): Миграции PostgreSQL (goose), генерация sqlc и сидер демо-данных
+- **Миграция и схема БД:**
+  - Создана миграция `backend/migrations/20261205160000_init_schema.sql` (`-- +goose Up` / `-- +goose Down`) со всеми 13 таблицами: v1 (`organizations`, `users`, `projects`, `contacts`, `leads`, `lead_events`, `dialogs`, `messages`, `tasks`, `audit_logs`) и заделом v2 (`kb_items`, `documents`, `automation_rules`), индексами (`idx_leads_org_status`, `idx_leads_dedup`, `idx_lead_events_lead` и др.) и уникальными ограничениями `contacts(organization_id, phone)` / `contacts(organization_id, ig_username)`.
+  - `docs/DB_SCHEMA.sql` полностью синхронизирован с фактической миграцией; `backend/sqlc.yaml` переключён на `schema: "migrations"`.
+  - В `Makefile` добавлен дефолт `DATABASE_URL`, а также таргеты `make migrate-down` и `make seed`.
+- **SQL-запросы и `sqlc` (`backend/internal/db/queries/*.sql` → `backend/internal/db/sqlc/`):**
+  - Добавлены CRUD и идемпотентные upsert-запросы: `organizations.sql`, `users.sql`, `projects.sql`, `contacts.sql`, `leads.sql`, `dialogs.sql`, `tasks.sql`, `audit_logs.sql`, `v2_foundation.sql`.
+  - Все запросы к доменным таблицам и дочерним таблицам (`lead_events`, `messages`) фильтруются по `organization_id` (0 исключений `-- tenancy:global`).
+- **Сидер демо-данных (`backend/internal/seed/`, `backend/cmd/seed/main.go`):**
+  - Реализован транзакционный идемпотентный сидер на сгенерированном `sqlc.Querier` (без сырого SQL) с `bcrypt`-хэшированием паролей (`golang.org/x/crypto/bcrypt`) и юнит-тестами (`backend/internal/seed/seed_test.go`).
+  - Заливает: 3 организации (`rakhat` с филиалами Жетысу / Тлендиева / Абая — Манаса, `ndda`, `topmd_internal`), 5 пользователей всех ролей, 6 проектов, 12 контактов, 12 заявок (`L-1041`…`L-1025`, активные по `rakhat` = `84 500 ₸`), 14 событий таймлайна, 5 диалогов (включая `@aru_k`), 11 сообщений, 7 задач (`4 clinic` + `3 internal`).
+- **Команда миграции и сидера:**
+  - `make up && make migrate && make seed`
+- **Тестовые логины и роли (демо-пароль по умолчанию: `TopMD2026!`, переопределяется через `SEED_DEMO_PASSWORD`):**
+  - `operator@rakhat.kz` — `clinic_operator` (`rakhat`)
+  - `admin@rakhat.kz` — `clinic_admin` (`rakhat`)
+  - `operator@ndda.kz` — `clinic_operator` (`ndda`)
+  - `team@topmd.kz` — `topmd_team` (`topmd_internal`)
+  - `support@topmd.kz` — `topmd_support` (`topmd_internal`)
+- **Проверка:**
+  - `make migrate` → `make migrate-down` → `make migrate` — `0` ошибок.
+  - Двойной запуск `make seed` подтвердил идемпотентность (0 дублей, проверено через `psql` в `topmd-crm-postgres`).
+  - `make check` — `0` ошибок (`sqlc generate && sqlc diff`, `check-tenancy.sh`, `check-no-raw-sql.sh`, `go test -race ./...`, `tsc --noEmit`, `vitest run`).
+
 ## 2026-12-05 — CRM-1 (TOP-5): Инициализация репозитория, Go/Vite каркас, Docker Compose и CI
 - **Утилиты:** проверены `go` (`1.27.3`), `node` (`v26.13.0`), `docker` (`29.9.2` / Compose `v5.6.1`); доустановлены `sqlc` (`1.31.1`) и `goose` (`3.30.2`) через `brew install sqlc goose`.
 - **Инфраструктура:**
