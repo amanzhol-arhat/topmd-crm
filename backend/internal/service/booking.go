@@ -88,20 +88,21 @@ type BookLeadResult struct {
 }
 
 // BookingService orchestrates clinic 1C catalog/slot queries and transactional lead booking
-// exclusively through the topmd-middlelayer adapter.
+// exclusively through the topmd-middlelayer adapter of the caller's own clinic.
 type BookingService struct {
 	store     BookingStore
 	txRunner  BookingTxRunner
-	client    middlelayer.MiddlelayerClient
+	clients   middlelayer.ClientRegistry
 	publisher EventPublisher
 	logger    *slog.Logger
 }
 
-// NewBookingService creates a BookingService.
+// NewBookingService creates a BookingService. clients resolves the topmd-middlelayer client
+// strictly by the authenticated principal's organization_id.
 func NewBookingService(
 	store BookingStore,
 	txRunner BookingTxRunner,
-	client middlelayer.MiddlelayerClient,
+	clients middlelayer.ClientRegistry,
 	logger *slog.Logger,
 ) *BookingService {
 	if logger == nil {
@@ -110,7 +111,7 @@ func NewBookingService(
 	return &BookingService{
 		store:    store,
 		txRunner: txRunner,
-		client:   client,
+		clients:  clients,
 		logger:   logger,
 	}
 }
@@ -122,24 +123,33 @@ func (s *BookingService) SetPublisher(pub EventPublisher) {
 	}
 }
 
-// GetCatalog returns 1C branches and doctors via topmd-middlelayer for clinic staff.
-func (s *BookingService) GetCatalog(ctx context.Context, p Principal, filter middlelayer.CatalogFilter) (middlelayer.CatalogResponse, error) {
-	if s.client == nil {
-		return middlelayer.CatalogResponse{}, middlelayer.ErrUpstreamUnavailable
+// clientFor resolves the 1C client for the principal's clinic. RBAC is checked first so non-clinic
+// roles always get ErrForbidden; clinics without an integration get ErrIntegrationNotConfigured
+// (fail-closed: never routed to another clinic's middlelayer).
+func (s *BookingService) clientFor(p Principal) (middlelayer.MiddlelayerClient, error) {
+	if s.clients == nil {
+		return nil, middlelayer.ErrUpstreamUnavailable
 	}
 	if !p.Role.IsClinic() {
-		return middlelayer.CatalogResponse{}, ErrForbidden
+		return nil, ErrForbidden
 	}
-	return s.client.GetCatalog(ctx, filter)
+	return s.clients.ClientForOrg(p.OrganizationID)
+}
+
+// GetCatalog returns 1C branches and doctors via topmd-middlelayer for clinic staff.
+func (s *BookingService) GetCatalog(ctx context.Context, p Principal, filter middlelayer.CatalogFilter) (middlelayer.CatalogResponse, error) {
+	client, err := s.clientFor(p)
+	if err != nil {
+		return middlelayer.CatalogResponse{}, err
+	}
+	return client.GetCatalog(ctx, filter)
 }
 
 // GetSlots returns available 1C time slots (Asia/Almaty) for doctorID on date.
 func (s *BookingService) GetSlots(ctx context.Context, p Principal, doctorID, date string) (middlelayer.SlotsResponse, error) {
-	if s.client == nil {
-		return middlelayer.SlotsResponse{}, middlelayer.ErrUpstreamUnavailable
-	}
-	if !p.Role.IsClinic() {
-		return middlelayer.SlotsResponse{}, ErrForbidden
+	client, err := s.clientFor(p)
+	if err != nil {
+		return middlelayer.SlotsResponse{}, err
 	}
 	if strings.TrimSpace(doctorID) == "" {
 		return middlelayer.SlotsResponse{}, fmt.Errorf("%w: doctor query parameter is required", ErrBadRequest)
@@ -149,7 +159,7 @@ func (s *BookingService) GetSlots(ctx context.Context, p Principal, doctorID, da
 			return middlelayer.SlotsResponse{}, err
 		}
 	}
-	return s.client.GetSlots(ctx, doctorID, date)
+	return client.GetSlots(ctx, doctorID, date)
 }
 
 // BookLead books a 1C appointment via topmd-middlelayer (with idempotencyKey and no auto-retry),
@@ -158,11 +168,9 @@ func (s *BookingService) BookLead(ctx context.Context, p Principal, leadID pgtyp
 	if s.store == nil || s.txRunner == nil {
 		return BookLeadResult{}, ErrUnauthorized
 	}
-	if s.client == nil {
-		return BookLeadResult{}, middlelayer.ErrUpstreamUnavailable
-	}
-	if !p.Role.IsClinic() {
-		return BookLeadResult{}, ErrForbidden
+	client, err := s.clientFor(p)
+	if err != nil {
+		return BookLeadResult{}, err
 	}
 
 	doctorID := strings.TrimSpace(input.DoctorID)
@@ -221,7 +229,7 @@ func (s *BookingService) BookLead(ctx context.Context, p Principal, leadID pgtyp
 
 	// External call runs before DB tx so Postgres locks are not held across HTTP I/O.
 	// MiddlelayerClient.Book strictly forbids automatic retries on uncertain timeouts.
-	bookResp, err := s.client.Book(ctx, middlelayer.BookRequest{
+	bookResp, err := client.Book(ctx, middlelayer.BookRequest{
 		IdempotencyKey: idempotencyKey,
 		DoctorID:       doctorID,
 		BranchID:       strings.TrimSpace(input.BranchID),
