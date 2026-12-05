@@ -15,10 +15,63 @@ var defaultFixtureSlots = []string{
 	"14:00", "14:30", "15:00", "15:30", "16:00", "16:30",
 }
 
-// FixturesClient is a thread-safe in-memory MiddlelayerClient backed by demo Rakhat clinic data.
-// Active when CRM_SOURCE=fixtures so local dev and QA work without external 1C network calls.
+// fixtureDataset is the demo 1C catalog of one clinic (organization_id).
+type fixtureDataset struct {
+	branches []Branch
+	doctors  []Doctor
+	// seq is the starting appointment sequence (keeps demo external_ref values distinct per clinic).
+	seq int
+}
+
+// fixtureDatasets holds isolated demo 1C catalogs per clinic. Doctor and branch IDs never overlap
+// between clinics, so a doctor_id of one clinic is unknown (400 doctor_not_found) in another.
+var fixtureDatasets = map[string]fixtureDataset{
+	"rakhat": {
+		branches: []Branch{
+			{ID: "zhetysu", Name: "Жетысу", Address: "мкр. Жетысу-3, 2А, Алматы"},
+			{ID: "tlendieva", Name: "Тлендиева", Address: "ул. Тлендиева, 256, Алматы"},
+			{ID: "abaya-manasa", Name: "Абая — Манаса", Address: "пр. Абая, 58А, Алматы"},
+		},
+		doctors: []Doctor{
+			{ID: "doc-therapist-01", Name: "Смирнова Елена Владимировна", Specialty: "Терапевт", BranchID: "zhetysu", BranchName: "Жетысу", PriceKZT: 15000, DurationMin: 30},
+			{ID: "doc-cardio-01", Name: "Нургалиев Кайрат Болатович", Specialty: "Кардиолог", BranchID: "zhetysu", BranchName: "Жетысу", PriceKZT: 18000, DurationMin: 30},
+			{ID: "doc-uzi-01", Name: "Ахметова Гульмира Сериковна", Specialty: "Врач УЗИ", BranchID: "tlendieva", BranchName: "Тлендиева", PriceKZT: 12500, DurationMin: 30},
+			{ID: "doc-pediatr-01", Name: "Сатпаева Айнур Ерлановна", Specialty: "Педиатр", BranchID: "tlendieva", BranchName: "Тлендиева", PriceKZT: 14000, DurationMin: 30},
+			{ID: "doc-derm-01", Name: "Касымбекова Динара Маратовна", Specialty: "Дерматолог", BranchID: "abaya-manasa", BranchName: "Абая — Манаса", PriceKZT: 10000, DurationMin: 30},
+			{ID: "doc-stomat-01", Name: "Ибрагимов Арман Талгатович", Specialty: "Стоматолог", BranchID: "abaya-manasa", BranchName: "Абая — Манаса", PriceKZT: 22000, DurationMin: 30},
+		},
+		seq: 1050,
+	},
+	"ndda": {
+		branches: []Branch{
+			{ID: "ndda-main", Name: "NDDA — Основной корпус"},
+			{ID: "ndda-diag", Name: "NDDA — Диагностика"},
+		},
+		doctors: []Doctor{
+			{ID: "ndda-doc-neuro-01", Name: "Жумабаева Алия Канатовна", Specialty: "Невролог", BranchID: "ndda-main", BranchName: "NDDA — Основной корпус", PriceKZT: 16000, DurationMin: 30},
+			{ID: "ndda-doc-endo-01", Name: "Оспанов Ерлан Маратович", Specialty: "Эндокринолог", BranchID: "ndda-main", BranchName: "NDDA — Основной корпус", PriceKZT: 17000, DurationMin: 30},
+			{ID: "ndda-doc-mrt-01", Name: "Бекова Сауле Асылбековна", Specialty: "Врач МРТ", BranchID: "ndda-diag", BranchName: "NDDA — Диагностика", PriceKZT: 25000, DurationMin: 30},
+		},
+		seq: 2050,
+	},
+}
+
+// FixtureOrganizations returns the sorted organization IDs that have demo 1C fixtures.
+func FixtureOrganizations() []string {
+	ids := make([]string, 0, len(fixtureDatasets))
+	for id := range fixtureDatasets {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// FixturesClient is a thread-safe in-memory MiddlelayerClient backed by the demo 1C catalog of exactly
+// one clinic. Active when CRM_SOURCE=fixtures so local dev and QA work without external 1C network calls.
+// Each clinic gets its own instance, so slots, idempotency keys and appointments never cross clinics.
 type FixturesClient struct {
 	mu          sync.RWMutex
+	orgID       string
 	loc         *time.Location
 	now         func() time.Time
 	branches    []Branch
@@ -34,70 +87,26 @@ type FixturesClient struct {
 	seq          int
 }
 
-// NewFixturesClient builds a FixturesClient populated with demo Rakhat clinic branches and doctors.
+// NewFixturesClient builds a FixturesClient for the demo Rakhat clinic (organization_id = "rakhat").
 func NewFixturesClient() *FixturesClient {
+	client, err := NewFixturesClientForOrg("rakhat")
+	if err != nil {
+		panic(err)
+	}
+	return client
+}
+
+// NewFixturesClientForOrg builds an isolated FixturesClient for one clinic's demo 1C catalog.
+func NewFixturesClientForOrg(orgID string) (*FixturesClient, error) {
+	id := strings.TrimSpace(orgID)
+	dataset, ok := fixtureDatasets[id]
+	if !ok {
+		return nil, fmt.Errorf("%w: no 1C fixtures for organization %q", ErrIntegrationNotConfigured, id)
+	}
+
 	loc := AlmatyLocation()
-	branches := []Branch{
-		{ID: "zhetysu", Name: "Жетысу", Address: "мкр. Жетысу-3, 2А, Алматы"},
-		{ID: "tlendieva", Name: "Тлендиева", Address: "ул. Тлендиева, 256, Алматы"},
-		{ID: "abaya-manasa", Name: "Абая — Манаса", Address: "пр. Абая, 58А, Алматы"},
-	}
-	doctors := []Doctor{
-		{
-			ID:          "doc-therapist-01",
-			Name:        "Смирнова Елена Владимировна",
-			Specialty:   "Терапевт",
-			BranchID:    "zhetysu",
-			BranchName:  "Жетысу",
-			PriceKZT:    15000,
-			DurationMin: 30,
-		},
-		{
-			ID:          "doc-cardio-01",
-			Name:        "Нургалиев Кайрат Болатович",
-			Specialty:   "Кардиолог",
-			BranchID:    "zhetysu",
-			BranchName:  "Жетысу",
-			PriceKZT:    18000,
-			DurationMin: 30,
-		},
-		{
-			ID:          "doc-uzi-01",
-			Name:        "Ахметова Гульмира Сериковна",
-			Specialty:   "Врач УЗИ",
-			BranchID:    "tlendieva",
-			BranchName:  "Тлендиева",
-			PriceKZT:    12500,
-			DurationMin: 30,
-		},
-		{
-			ID:          "doc-pediatr-01",
-			Name:        "Сатпаева Айнур Ерлановна",
-			Specialty:   "Педиатр",
-			BranchID:    "tlendieva",
-			BranchName:  "Тлендиева",
-			PriceKZT:    14000,
-			DurationMin: 30,
-		},
-		{
-			ID:          "doc-derm-01",
-			Name:        "Касымбекова Динара Маратовна",
-			Specialty:   "Дерматолог",
-			BranchID:    "abaya-manasa",
-			BranchName:  "Абая — Манаса",
-			PriceKZT:    10000,
-			DurationMin: 30,
-		},
-		{
-			ID:          "doc-stomat-01",
-			Name:        "Ибрагимов Арман Талгатович",
-			Specialty:   "Стоматолог",
-			BranchID:    "abaya-manasa",
-			BranchName:  "Абая — Манаса",
-			PriceKZT:    22000,
-			DurationMin: 30,
-		},
-	}
+	branches := append([]Branch(nil), dataset.branches...)
+	doctors := append([]Doctor(nil), dataset.doctors...)
 
 	byID := make(map[string]Doctor, len(doctors))
 	for _, d := range doctors {
@@ -105,6 +114,7 @@ func NewFixturesClient() *FixturesClient {
 	}
 
 	return &FixturesClient{
+		orgID:         id,
 		loc:           loc,
 		now:           func() time.Time { return time.Now().In(loc) },
 		branches:      branches,
@@ -113,8 +123,13 @@ func NewFixturesClient() *FixturesClient {
 		bookedSlots:   make(map[string]string),
 		byIdempotency: make(map[string]BookResponse),
 		appointments:  make(map[string]Appointment),
-		seq:           1050,
-	}
+		seq:           dataset.seq,
+	}, nil
+}
+
+// OrganizationID returns the clinic this fixtures client serves.
+func (c *FixturesClient) OrganizationID() string {
+	return c.orgID
 }
 
 // GetCatalog returns demo branches and doctors filtered by branch/filial, specialty, or free-text query.
@@ -335,6 +350,16 @@ func (c *FixturesClient) Book(ctx context.Context, req BookRequest) (BookRespons
 		return BookResponse{}, err
 	}
 
+	// Defense in depth against mis-routing: this instance serves exactly one clinic.
+	if reqOrg := strings.TrimSpace(req.OrganizationID); reqOrg != "" && reqOrg != c.orgID {
+		return BookResponse{}, &APIError{
+			Err:        ErrValidation,
+			StatusCode: 400,
+			Code:       "organization_mismatch",
+			Message:    "booking request organization does not match this 1C integration",
+		}
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -366,25 +391,21 @@ func (c *FixturesClient) Book(ctx context.Context, req BookRequest) (BookRespons
 	key := slotKey(doc.ID, req.Date, req.Time)
 	if _, taken := c.bookedSlots[key]; taken {
 		return BookResponse{
-				OK:        false,
-				ErrorCode: "slot_taken",
-				Message:   "Время уже занято",
-			}, &APIError{
-				Err:          ErrBookingRejected,
-				StatusCode:   200,
-				Code:         "slot_taken",
-				Message:      "Время уже занято",
-				RetryAllowed: false,
-			}
+			OK:        false,
+			ErrorCode: "slot_taken",
+			Message:   "Время уже занято",
+		}, &APIError{
+			Err:          ErrBookingRejected,
+			StatusCode:   200,
+			Code:         "slot_taken",
+			Message:      "Время уже занято",
+			RetryAllowed: false,
+		}
 	}
 
 	c.seq++
 	dateCompact := strings.ReplaceAll(req.Date, "-", "")
-	orgPrefix := strings.TrimSpace(req.OrganizationID)
-	if orgPrefix == "" {
-		orgPrefix = "rakhat"
-	}
-	appointmentID := fmt.Sprintf("1c-%s-%s-%d", orgPrefix, dateCompact, c.seq)
+	appointmentID := fmt.Sprintf("1c-%s-%s-%d", c.orgID, dateCompact, c.seq)
 	comment := EnsureBookingCommentMarkers(req.Comment)
 
 	appt := Appointment{
@@ -446,15 +467,15 @@ func (c *FixturesClient) Cancel(ctx context.Context, req CancelRequest) (CancelR
 	appt, exists := c.appointments[apptID]
 	if !exists {
 		return CancelResponse{
-				OK:        false,
-				ErrorCode: "appointment_not_found",
-				Message:   "Запись не найдена в 1С",
-			}, &APIError{
-				Err:        ErrBookingRejected,
-				StatusCode: 200,
-				Code:       "appointment_not_found",
-				Message:    "Запись не найдена в 1С",
-			}
+			OK:        false,
+			ErrorCode: "appointment_not_found",
+			Message:   "Запись не найдена в 1С",
+		}, &APIError{
+			Err:        ErrBookingRejected,
+			StatusCode: 200,
+			Code:       "appointment_not_found",
+			Message:    "Запись не найдена в 1С",
+		}
 	}
 
 	if appt.Status != "cancelled" {

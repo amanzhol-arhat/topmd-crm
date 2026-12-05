@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/TopMDHealth/topmd-crm/backend/internal/adapters/middlelayer"
@@ -51,7 +53,7 @@ func (c *failingMiddlelayerClient) GetAppointments(context.Context, string) (mid
 	return middlelayer.AppointmentsResponse{}, c.err
 }
 
-func newBookingTestRouter(t *testing.T, mlClient middlelayer.MiddlelayerClient) (http.Handler, *fakeLeadStore) {
+func newBookingTestRouter(t *testing.T, mlClients middlelayer.ClientRegistry) (http.Handler, *fakeLeadStore) {
 	t.Helper()
 	store := newFakeLeadStore(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -60,7 +62,7 @@ func newBookingTestRouter(t *testing.T, mlClient middlelayer.MiddlelayerClient) 
 	contactSvc := service.NewContactService(store, logger)
 	taskSvc := service.NewTaskService(store)
 	leadSvc := service.NewLeadService(store, store, logger)
-	bookingSvc := service.NewBookingService(store, &fakeBookingTxRunner{store: store}, mlClient, logger)
+	bookingSvc := service.NewBookingService(store, &fakeBookingTxRunner{store: store}, mlClients, logger)
 
 	router := httpapi.NewRouter(httpapi.RouterOptions{
 		Auth:     authSvc,
@@ -73,7 +75,7 @@ func newBookingTestRouter(t *testing.T, mlClient middlelayer.MiddlelayerClient) 
 }
 
 func TestBookingHTTP_CatalogSlotsAndBookLead(t *testing.T) {
-	router, store := newBookingTestRouter(t, middlelayer.NewFixturesClient())
+	router, store := newBookingTestRouter(t, middlelayer.NewFixturesRegistry())
 
 	rakhatCookie := loginAs(t, router, "operator@rakhat.kz", "TopMD2026!")
 	supportCookie := loginAs(t, router, "support@topmd.kz", "TopMD2026!")
@@ -244,7 +246,9 @@ func TestBookingHTTP_ErrorMapping(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			router, _ := newBookingTestRouter(t, &failingMiddlelayerClient{err: tc.upstream})
+			router, _ := newBookingTestRouter(t, middlelayer.NewStaticRegistry(map[string]middlelayer.MiddlelayerClient{
+				"rakhat": &failingMiddlelayerClient{err: tc.upstream},
+			}))
 			cookie := loginAs(t, router, "operator@rakhat.kz", "TopMD2026!")
 
 			req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
@@ -268,4 +272,279 @@ func TestBookingHTTP_ErrorMapping(t *testing.T) {
 			}
 		})
 	}
+}
+
+// doBookingRequest sends an authenticated JSON request to the router and returns the recorder.
+func doBookingRequest(t *testing.T, router http.Handler, cookie *http.Cookie, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestBookingHTTP_PerOrgFixturesIsolation(t *testing.T) {
+	router, store := newBookingTestRouter(t, middlelayer.NewFixturesRegistry())
+	rakhatCookie := loginAs(t, router, "operator@rakhat.kz", testPassword)
+	nddaCookie := loginAs(t, router, "operator@ndda.kz", testPassword)
+
+	catalogDoctorIDs := func(cookie *http.Cookie) []string {
+		t.Helper()
+		rec := doBookingRequest(t, router, cookie, http.MethodGet, "/api/1c/catalog", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/1c/catalog expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var cat middlelayer.CatalogResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &cat); err != nil {
+			t.Fatalf("decode catalog: %v", err)
+		}
+		ids := make([]string, 0, len(cat.Doctors))
+		for _, d := range cat.Doctors {
+			ids = append(ids, d.ID)
+		}
+		return ids
+	}
+
+	rakhatDoctors := catalogDoctorIDs(rakhatCookie)
+	nddaDoctors := catalogDoctorIDs(nddaCookie)
+	if len(rakhatDoctors) == 0 || len(nddaDoctors) == 0 {
+		t.Fatalf("expected non-empty catalogs, got rakhat=%v ndda=%v", rakhatDoctors, nddaDoctors)
+	}
+	for _, id := range nddaDoctors {
+		if !strings.HasPrefix(id, "ndda-") {
+			t.Fatalf("ndda catalog leaked a foreign doctor %q: %v", id, nddaDoctors)
+		}
+	}
+	for _, id := range rakhatDoctors {
+		if strings.HasPrefix(id, "ndda-") {
+			t.Fatalf("rakhat catalog leaked an ndda doctor %q", id)
+		}
+	}
+
+	// A doctor of another clinic is unknown in the caller's 1C (slots and booking).
+	cases := []struct {
+		name   string
+		cookie *http.Cookie
+		method string
+		path   string
+		body   string
+	}{
+		{"ndda slots for rakhat doctor", nddaCookie, http.MethodGet, "/api/1c/slots?doctor=doc-therapist-01&date=2026-12-06", ""},
+		{"rakhat slots for ndda doctor", rakhatCookie, http.MethodGet, "/api/1c/slots?doctor=ndda-doc-neuro-01&date=2026-12-06", ""},
+		{"ndda books rakhat doctor", nddaCookie, http.MethodPost, "/api/leads/00000000-0000-4000-8000-000000000411/book",
+			`{"doctor_id":"doc-therapist-01","date":"2026-12-06","time":"09:30"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doBookingRequest(t, router, tc.cookie, tc.method, tc.path, tc.body)
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "doctor_not_found") {
+				t.Fatalf("expected 400 doctor_not_found, got %d: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// Same date/time in both clinics: separate slot pools, no cross-clinic conflict.
+	rec := doBookingRequest(t, router, rakhatCookie, http.MethodPost, "/api/leads/00000000-0000-4000-8000-000000000401/book",
+		`{"doctor_id":"doc-therapist-01","date":"2026-12-06","time":"09:30"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rakhat booking expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doBookingRequest(t, router, nddaCookie, http.MethodPost, "/api/leads/00000000-0000-4000-8000-000000000411/book",
+		`{"doctor_id":"ndda-doc-neuro-01","date":"2026-12-06","time":"09:30"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ndda booking expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var nddaRes service.BookLeadResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &nddaRes); err != nil {
+		t.Fatalf("decode ndda booking: %v", err)
+	}
+	if nddaRes.Lead.ExternalRef == nil || !strings.HasPrefix(*nddaRes.Lead.ExternalRef, "1c-ndda-") {
+		t.Fatalf("expected ndda external_ref, got %v", nddaRes.Lead.ExternalRef)
+	}
+
+	// The ndda booking must not occupy the rakhat slot pool (and vice versa).
+	rec = doBookingRequest(t, router, nddaCookie, http.MethodGet, "/api/1c/slots?doctor=ndda-doc-neuro-01&date=2026-12-06", "")
+	var nddaSlots middlelayer.SlotsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &nddaSlots); err != nil {
+		t.Fatalf("decode ndda slots: %v", err)
+	}
+	for _, sl := range nddaSlots.Slots {
+		if sl.Start == "09:30" && sl.Available {
+			t.Fatalf("ndda 09:30 slot must be taken after ndda booking")
+		}
+		if sl.Start == "10:00" && !sl.Available {
+			t.Fatalf("ndda 10:00 slot must stay free")
+		}
+	}
+
+	if got := len(store.auditLogs); got != 2 {
+		t.Fatalf("expected 2 audit_logs (one per clinic), got %d", got)
+	}
+	for _, a := range store.auditLogs {
+		if a.EntityID == "00000000-0000-4000-8000-000000000411" && a.OrganizationID != "ndda" {
+			t.Fatalf("ndda booking audit_log written under %q", a.OrganizationID)
+		}
+	}
+}
+
+// recordingMiddlelayer is an httptest topmd-middlelayer that records every request it receives.
+type recordingMiddlelayer struct {
+	mu       sync.Mutex
+	srv      *httptest.Server
+	siteKeys []string
+	paths    []string
+	orgIDs   []string
+}
+
+func newRecordingMiddlelayer(t *testing.T, orgID string) *recordingMiddlelayer {
+	t.Helper()
+	rm := &recordingMiddlelayer{}
+	rm.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rm.mu.Lock()
+		rm.siteKeys = append(rm.siteKeys, r.Header.Get(middlelayer.HeaderSiteKey))
+		rm.paths = append(rm.paths, r.URL.Path)
+		rm.mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/site/catalog":
+			_ = json.NewEncoder(w).Encode(middlelayer.CatalogResponse{
+				Doctors:  []middlelayer.Doctor{{ID: orgID + "-doc-1", Name: "Врач " + orgID}},
+				Timezone: middlelayer.TimezoneAlmaty,
+			})
+		case "/api/site/slots":
+			_ = json.NewEncoder(w).Encode(middlelayer.SlotsResponse{
+				DoctorID: r.URL.Query().Get("doctorId"),
+				Slots:    []middlelayer.Slot{{Start: "10:00", End: "10:30", Available: true}},
+			})
+		case "/api/site/book":
+			var req middlelayer.BookRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			rm.mu.Lock()
+			rm.orgIDs = append(rm.orgIDs, req.OrganizationID)
+			rm.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(middlelayer.BookResponse{OK: true, AppointmentID: "1c-" + orgID + "-http-1", Status: "booked"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(rm.srv.Close)
+	return rm
+}
+
+func (rm *recordingMiddlelayer) snapshot() (siteKeys, paths, orgIDs []string) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	return append([]string(nil), rm.siteKeys...), append([]string(nil), rm.paths...), append([]string(nil), rm.orgIDs...)
+}
+
+func TestBookingHTTP_PerOrgHTTPRouting(t *testing.T) {
+	rakhatML := newRecordingMiddlelayer(t, "rakhat")
+	nddaML := newRecordingMiddlelayer(t, "ndda")
+
+	t.Run("each clinic hits only its own middlelayer with its own X-Site-Key", func(t *testing.T) {
+		registry, err := middlelayer.NewHTTPRegistryFromEnv([]string{
+			"MIDDLEWARE_URL_RAKHAT=" + rakhatML.srv.URL,
+			"SITE_API_KEY_RAKHAT=rakhat-site-key",
+			"MIDDLEWARE_URL_NDDA=" + nddaML.srv.URL,
+			"SITE_API_KEY_NDDA=ndda-site-key",
+		}, middlelayer.HTTPRegistryOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		if err != nil {
+			t.Fatalf("NewHTTPRegistryFromEnv: %v", err)
+		}
+		router, _ := newBookingTestRouter(t, registry)
+
+		cases := []struct {
+			email    string
+			leadID   string
+			org      string
+			own      *recordingMiddlelayer
+			foreign  *recordingMiddlelayer
+			ownKey   string
+			doctorID string
+		}{
+			{"operator@rakhat.kz", "00000000-0000-4000-8000-000000000401", "rakhat", rakhatML, nddaML, "rakhat-site-key", "rakhat-doc-1"},
+			{"operator@ndda.kz", "00000000-0000-4000-8000-000000000411", "ndda", nddaML, rakhatML, "ndda-site-key", "ndda-doc-1"},
+		}
+		for _, tc := range cases {
+			_, foreignBefore, _ := tc.foreign.snapshot()
+			_, ownBefore, _ := tc.own.snapshot()
+			cookie := loginAs(t, router, tc.email, testPassword)
+
+			rec := doBookingRequest(t, router, cookie, http.MethodGet, "/api/1c/catalog", "")
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.doctorID) {
+				t.Fatalf("%s catalog: expected own clinic doctor %s, got %d: %s", tc.org, tc.doctorID, rec.Code, rec.Body.String())
+			}
+			rec = doBookingRequest(t, router, cookie, http.MethodGet, "/api/1c/slots?doctor="+tc.doctorID+"&date=2026-12-06", "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s slots: expected 200, got %d: %s", tc.org, rec.Code, rec.Body.String())
+			}
+			rec = doBookingRequest(t, router, cookie, http.MethodPost, "/api/leads/"+tc.leadID+"/book",
+				`{"doctor_id":"`+tc.doctorID+`","date":"2026-12-06","time":"10:00"}`)
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "1c-"+tc.org+"-http-1") {
+				t.Fatalf("%s book: expected 200 with own external_ref, got %d: %s", tc.org, rec.Code, rec.Body.String())
+			}
+
+			keys, paths, orgIDs := tc.own.snapshot()
+			if got := len(paths) - len(ownBefore); got != 3 {
+				t.Fatalf("%s: expected 3 requests to own middlelayer, got %d (%v)", tc.org, got, paths)
+			}
+			for _, k := range keys[len(ownBefore):] {
+				if k != tc.ownKey {
+					t.Fatalf("%s: wrong X-Site-Key sent to own middlelayer", tc.org)
+				}
+			}
+			if len(orgIDs) == 0 || orgIDs[len(orgIDs)-1] != tc.org {
+				t.Fatalf("%s: expected BookRequest.organizationId %q, got %v", tc.org, tc.org, orgIDs)
+			}
+			if _, foreignAfter, _ := tc.foreign.snapshot(); len(foreignAfter) != len(foreignBefore) {
+				t.Fatalf("%s: requests leaked to another clinic's middlelayer: %v", tc.org, foreignAfter[len(foreignBefore):])
+			}
+		}
+	})
+
+	t.Run("clinic without integration gets 501 and nothing is proxied", func(t *testing.T) {
+		registry, err := middlelayer.NewHTTPRegistryFromEnv([]string{
+			"MIDDLEWARE_URL_RAKHAT=" + rakhatML.srv.URL,
+			"SITE_API_KEY_RAKHAT=rakhat-site-key",
+		}, middlelayer.HTTPRegistryOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		if err != nil {
+			t.Fatalf("NewHTTPRegistryFromEnv: %v", err)
+		}
+		router, store := newBookingTestRouter(t, registry)
+		nddaCookie := loginAs(t, router, "operator@ndda.kz", testPassword)
+		_, rakhatBefore, _ := rakhatML.snapshot()
+		_, nddaBefore, _ := nddaML.snapshot()
+
+		requests := []struct{ method, path, body string }{
+			{http.MethodGet, "/api/1c/catalog", ""},
+			{http.MethodGet, "/api/1c/slots?doctor=doc-therapist-01&date=2026-12-06", ""},
+			{http.MethodPost, "/api/leads/00000000-0000-4000-8000-000000000411/book", `{"doctor_id":"doc-therapist-01","date":"2026-12-06","time":"10:00"}`},
+		}
+		for _, r := range requests {
+			rec := doBookingRequest(t, router, nddaCookie, r.method, r.path, r.body)
+			if rec.Code != http.StatusNotImplemented {
+				t.Fatalf("%s %s: expected 501, got %d: %s", r.method, r.path, rec.Code, rec.Body.String())
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+				t.Fatalf("decode 501 payload: %v", err)
+			}
+			if payload["code"] != "integration_not_configured" || payload["retry_allowed"] != false {
+				t.Fatalf("unexpected 501 payload: %v", payload)
+			}
+		}
+
+		if _, after, _ := rakhatML.snapshot(); len(after) != len(rakhatBefore) {
+			t.Fatalf("ndda requests leaked to rakhat middlelayer: %v", after[len(rakhatBefore):])
+		}
+		if _, after, _ := nddaML.snapshot(); len(after) != len(nddaBefore) {
+			t.Fatalf("unconfigured ndda must not reach any middlelayer: %v", after[len(nddaBefore):])
+		}
+		if len(store.auditLogs) != 0 {
+			t.Fatalf("expected 0 audit_logs, got %d", len(store.auditLogs))
+		}
+	})
 }

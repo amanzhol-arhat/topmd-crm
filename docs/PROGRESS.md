@@ -2,6 +2,23 @@
 
 > После завершения каждого тикета дописывайте короткую запись сверху: дата, тикет, что сделано и какие файлы затронуты (см. `AGENTS.md`).
 
+## 2026-12-06 — CRM-11 (TOP-15): Маршрутизация адаптера `topmd-middlelayer` по `organization_id`
+- **Реестр клиентов 1С (`backend/internal/adapters/middlelayer/registry.go`):**
+  - Интерфейс `ClientRegistry.ClientForOrg(orgID)` и неизменяемый `StaticRegistry`. Общего клиента «по умолчанию» нет: клиника без интеграции получает `ErrIntegrationNotConfigured` (fail-closed).
+  - `NewHTTPRegistryFromEnv`: отдельный `HTTPClient` на клинику из `MIDDLEWARE_URL_<ORG>` + `SITE_API_KEY_<ORG>`. Старая пара `MIDDLEWARE_URL`/`SITE_API_KEY` работает только с `MIDDLEWARE_DEFAULT_ORG`. Ошибки конфигурации (нет ключа, неверный URL, `MIDDLEWARE_URL` без `MIDDLEWARE_DEFAULT_ORG`, дубль клиники, неверный суффикс) останавливают запуск. Значения секретов в ошибки и логи не попадают.
+  - `NewFixturesRegistry` / `NewRegistryFromEnv(source, ...)`: выбор режима по `CRM_SOURCE`.
+- **Режим `fixtures` (`fixtures.go`):** демо-каталоги разделены по клиникам: `rakhat` (3 филиала, 6 врачей `doc-*`) и `ndda` (2 филиала, 3 врача `ndda-doc-*`). У каждой клиники свой экземпляр `FixturesClient` со своими слотами, `idempotencyKey` и записями. `external_ref` = `1c-<org>-...`. `Book` с чужим `organizationId` отклоняется (`organization_mismatch`).
+- **Сервис и HTTP:** `BookingService` принимает `ClientRegistry` и выбирает клиент по `principal.OrganizationID`: сначала RBAC (`403`), затем интеграция. В `writeBookingError` добавлен ответ `501 integration_not_configured` (`retry_allowed: false`). `cmd/server/main.go` собирает реестр и пишет в лог список подключённых клиник.
+- **Документация:** `docs/CONTRACTS.md` (разд. 2, 2.4, 3.1), `.env.example`. Схема БД не менялась.
+- **Тесты:**
+  - `registry_test.go`: реестр, разбор env (11 случаев, включая отсутствие секретов в ошибках), изоляция fixtures (каталоги, слоты, `idempotencyKey`, `GetAppointments`, `Cancel`, `organization_mismatch`).
+  - `service/booking_test.go`: маршрутизация `rakhat`/`ndda` в свой клиент и `501` без единого вызова наружу.
+  - `http/booking_test.go`: изоляция fixtures через API; два `httptest.Server`: свой `X-Site-Key`, свой `organizationId`, 0 запросов в чужую прослойку.
+- **Живое QA** (отдельная БД `topmd_crm_crm11`, порт `8081`, после проверки удалена):
+  - `fixtures`: разные каталоги, врач чужой клиники → `400`, один и тот же слот в обеих клиниках → `200`/`200` (`1c-rakhat-…`, `1c-ndda-…`), конфликт внутри NDDA → `409`, чужая заявка → `404`, `topmd_team` → `403`.
+  - `http` с одной парой `RAKHAT` и тестовой прослойкой: «Рахат» → `200` (ровно 1 запрос, верный ключ), NDDA → `501` на catalog/slots/book (0 запросов). `MIDDLEWARE_URL` без `MIDDLEWARE_DEFAULT_ORG` → сервер не стартует (`exit 1`). Секрет в логах — 0 вхождений.
+- `make check` — `0` ошибок (`sqlc generate && sqlc diff`, `check-tenancy.sh`, `check-no-raw-sql.sh`, `go test -race ./...`, `tsc --noEmit`, `vitest run`).
+
 ## 2026-12-06 — CRM-7 (TOP-11): Вебхуки (`omnichannel_topmd`, `HubTalk`, `Binotel`), Valkey-дедупликация и Realtime SSE
 - **Адаптеры Valkey и реалтайм-интерфейсы (`backend/internal/adapters/realtime.go`, `backend/internal/adapters/valkey.go`):**
   - Добавлены интерфейсы `EventDedupStore` (`AcquireEvent` → `SET <key> 1 NX EX 300`) и `RealtimeBroker` (`Publish`/`Subscribe` по каналам `org:<organization_id>:events`) с боевой реализацией на `valkey-go` (`DedicatedClient` + `SetPubSubHooks`) и потокобезопасными in-memory реализациями для `fixtures`/тестов (`realtime_test.go`).

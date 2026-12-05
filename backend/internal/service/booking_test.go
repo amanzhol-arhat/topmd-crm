@@ -264,12 +264,14 @@ func (s *fakeBookingStore) CreateAuditLog(_ context.Context, arg sqlc.CreateAudi
 
 type stubMiddlelayerClient struct {
 	bookCalls int
+	readCalls int
 	lastReq   middlelayer.BookRequest
 	bookResp  middlelayer.BookResponse
 	bookErr   error
 }
 
 func (c *stubMiddlelayerClient) GetCatalog(context.Context, middlelayer.CatalogFilter) (middlelayer.CatalogResponse, error) {
+	c.readCalls++
 	return middlelayer.CatalogResponse{Timezone: middlelayer.TimezoneAlmaty}, nil
 }
 
@@ -278,6 +280,7 @@ func (c *stubMiddlelayerClient) GetAvailability(context.Context, middlelayer.Ava
 }
 
 func (c *stubMiddlelayerClient) GetSlots(context.Context, string, string) (middlelayer.SlotsResponse, error) {
+	c.readCalls++
 	return middlelayer.SlotsResponse{Timezone: middlelayer.TimezoneAlmaty}, nil
 }
 
@@ -293,6 +296,11 @@ func (c *stubMiddlelayerClient) Cancel(context.Context, middlelayer.CancelReques
 
 func (c *stubMiddlelayerClient) GetAppointments(context.Context, string) (middlelayer.AppointmentsResponse, error) {
 	return middlelayer.AppointmentsResponse{Timezone: middlelayer.TimezoneAlmaty}, nil
+}
+
+// rakhatOnly binds client to the "rakhat" clinic only (every other organization is not configured).
+func rakhatOnly(client middlelayer.MiddlelayerClient) middlelayer.ClientRegistry {
+	return middlelayer.NewStaticRegistry(map[string]middlelayer.MiddlelayerClient{"rakhat": client})
 }
 
 func mustUUID(t *testing.T, s string) pgtype.UUID {
@@ -328,7 +336,7 @@ func TestBookingService_BookLead(t *testing.T) {
 		store := newFakeBookingStore(t)
 		fixtures := middlelayer.NewFixturesClient()
 		var logBuf bytes.Buffer
-		svc := service.NewBookingService(store, store, fixtures, slog.New(slog.NewJSONHandler(&logBuf, nil)))
+		svc := service.NewBookingService(store, store, rakhatOnly(fixtures), slog.New(slog.NewJSONHandler(&logBuf, nil)))
 
 		res, err := svc.BookLead(context.Background(), rakhatOp, rakhatLeadID, service.BookLeadInput{
 			DoctorID: "doc-therapist-01",
@@ -362,7 +370,7 @@ func TestBookingService_BookLead(t *testing.T) {
 	t.Run("tenant isolation blocks booking foreign clinic lead before calling 1C", func(t *testing.T) {
 		store := newFakeBookingStore(t)
 		stub := &stubMiddlelayerClient{}
-		svc := service.NewBookingService(store, store, stub, nil)
+		svc := service.NewBookingService(store, store, rakhatOnly(stub), nil)
 
 		_, err := svc.BookLead(context.Background(), rakhatOp, nddaLeadID, service.BookLeadInput{
 			DoctorID: "doc-therapist-01",
@@ -379,7 +387,7 @@ func TestBookingService_BookLead(t *testing.T) {
 
 	t.Run("RBAC blocks non-clinic roles from catalog, slots, and booking", func(t *testing.T) {
 		store := newFakeBookingStore(t)
-		svc := service.NewBookingService(store, store, middlelayer.NewFixturesClient(), nil)
+		svc := service.NewBookingService(store, store, middlelayer.NewFixturesRegistry(), nil)
 
 		for _, p := range []service.Principal{supportUser, teamUser} {
 			if _, err := svc.GetCatalog(context.Background(), p, middlelayer.CatalogFilter{}); !errors.Is(err, service.ErrForbidden) {
@@ -425,7 +433,7 @@ func TestBookingService_BookLead(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				store := newFakeBookingStore(t)
 				stub := &stubMiddlelayerClient{bookErr: tc.bookErr}
-				svc := service.NewBookingService(store, store, stub, nil)
+				svc := service.NewBookingService(store, store, rakhatOnly(stub), nil)
 
 				_, err := svc.BookLead(context.Background(), rakhatOp, rakhatLeadID, service.BookLeadInput{
 					DoctorID: "doc-therapist-01",
@@ -451,7 +459,7 @@ func TestBookingService_BookLead(t *testing.T) {
 	t.Run("rolls back lead update when audit_log write fails inside tx", func(t *testing.T) {
 		store := newFakeBookingStore(t)
 		store.failAuditLog = true
-		svc := service.NewBookingService(store, store, middlelayer.NewFixturesClient(), nil)
+		svc := service.NewBookingService(store, store, rakhatOnly(middlelayer.NewFixturesClient()), nil)
 
 		_, err := svc.BookLead(context.Background(), rakhatOp, rakhatLeadID, service.BookLeadInput{
 			DoctorID: "doc-therapist-01",
@@ -463,6 +471,112 @@ func TestBookingService_BookLead(t *testing.T) {
 		}
 		if store.leads[service.FormatUUID(rakhatLeadID)].Status != service.LeadStatusNew {
 			t.Fatalf("expected lead status to remain new after rollback")
+		}
+	})
+}
+
+func TestBookingService_PerOrgMiddlelayerRouting(t *testing.T) {
+	rakhatOp := service.Principal{
+		UserID:         mustUUID(t, "00000000-0000-4000-8000-000000000101"),
+		OrganizationID: "rakhat",
+		Role:           service.RoleClinicOperator,
+	}
+	nddaOp := service.Principal{
+		UserID:         mustUUID(t, "00000000-0000-4000-8000-000000000103"),
+		OrganizationID: "ndda",
+		Role:           service.RoleClinicOperator,
+	}
+	rakhatLeadID := mustUUID(t, "00000000-0000-4000-8000-000000000401")
+	nddaLeadID := mustUUID(t, "00000000-0000-4000-8000-000000000411")
+
+	t.Run("each clinic is routed only to its own middlelayer client", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			principal service.Principal
+			leadID    pgtype.UUID
+			wantOrg   string
+		}{
+			{name: "rakhat operator", principal: rakhatOp, leadID: rakhatLeadID, wantOrg: "rakhat"},
+			{name: "ndda operator", principal: nddaOp, leadID: nddaLeadID, wantOrg: "ndda"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				store := newFakeBookingStore(t)
+				stubs := map[string]*stubMiddlelayerClient{
+					"rakhat": {bookResp: middlelayer.BookResponse{OK: true, AppointmentID: "1c-rakhat-1"}},
+					"ndda":   {bookResp: middlelayer.BookResponse{OK: true, AppointmentID: "1c-ndda-1"}},
+				}
+				registry := middlelayer.NewStaticRegistry(map[string]middlelayer.MiddlelayerClient{
+					"rakhat": stubs["rakhat"],
+					"ndda":   stubs["ndda"],
+				})
+				svc := service.NewBookingService(store, store, registry, nil)
+
+				if _, err := svc.GetCatalog(context.Background(), tc.principal, middlelayer.CatalogFilter{}); err != nil {
+					t.Fatalf("GetCatalog: %v", err)
+				}
+				if _, err := svc.GetSlots(context.Background(), tc.principal, "doc-any", "2026-12-06"); err != nil {
+					t.Fatalf("GetSlots: %v", err)
+				}
+				res, err := svc.BookLead(context.Background(), tc.principal, tc.leadID, service.BookLeadInput{
+					DoctorID: "doc-any",
+					Date:     "2026-12-06",
+					Time:     "10:00",
+				})
+				if err != nil {
+					t.Fatalf("BookLead: %v", err)
+				}
+
+				for org, stub := range stubs {
+					wantCalls := 0
+					if org == tc.wantOrg {
+						wantCalls = 1
+					}
+					if stub.bookCalls != wantCalls || stub.readCalls != 2*wantCalls {
+						t.Fatalf("org %s: expected book=%d read=%d calls, got book=%d read=%d",
+							org, wantCalls, 2*wantCalls, stub.bookCalls, stub.readCalls)
+					}
+				}
+				if got := stubs[tc.wantOrg].lastReq.OrganizationID; got != tc.wantOrg {
+					t.Fatalf("expected BookRequest.OrganizationID %q, got %q", tc.wantOrg, got)
+				}
+				if !strings.HasPrefix(stubs[tc.wantOrg].lastReq.IdempotencyKey, "crm:"+tc.wantOrg+":") {
+					t.Fatalf("idempotencyKey must be bound to %s, got %q", tc.wantOrg, stubs[tc.wantOrg].lastReq.IdempotencyKey)
+				}
+				if res.Lead.ExternalRef == nil || *res.Lead.ExternalRef != "1c-"+tc.wantOrg+"-1" {
+					t.Fatalf("expected external_ref from %s middlelayer, got %v", tc.wantOrg, res.Lead.ExternalRef)
+				}
+			})
+		}
+	})
+
+	t.Run("clinic without 1C integration fails closed without calling any middlelayer", func(t *testing.T) {
+		store := newFakeBookingStore(t)
+		rakhatStub := &stubMiddlelayerClient{}
+		svc := service.NewBookingService(store, store, rakhatOnly(rakhatStub), nil)
+
+		if _, err := svc.GetCatalog(context.Background(), nddaOp, middlelayer.CatalogFilter{}); !errors.Is(err, middlelayer.ErrIntegrationNotConfigured) {
+			t.Fatalf("GetCatalog: expected ErrIntegrationNotConfigured, got %v", err)
+		}
+		if _, err := svc.GetSlots(context.Background(), nddaOp, "doc-therapist-01", "2026-12-06"); !errors.Is(err, middlelayer.ErrIntegrationNotConfigured) {
+			t.Fatalf("GetSlots: expected ErrIntegrationNotConfigured, got %v", err)
+		}
+		if _, err := svc.BookLead(context.Background(), nddaOp, nddaLeadID, service.BookLeadInput{
+			DoctorID: "doc-therapist-01",
+			Date:     "2026-12-06",
+			Time:     "10:00",
+		}); !errors.Is(err, middlelayer.ErrIntegrationNotConfigured) {
+			t.Fatalf("BookLead: expected ErrIntegrationNotConfigured, got %v", err)
+		}
+
+		if rakhatStub.bookCalls != 0 || rakhatStub.readCalls != 0 {
+			t.Fatalf("ndda must never reach rakhat middlelayer: book=%d read=%d", rakhatStub.bookCalls, rakhatStub.readCalls)
+		}
+		if store.leads[service.FormatUUID(nddaLeadID)].Status != service.LeadStatusNew {
+			t.Fatalf("ndda lead must remain unchanged")
+		}
+		if len(store.auditLogs) != 0 {
+			t.Fatalf("expected 0 audit_logs, got %d", len(store.auditLogs))
 		}
 	})
 }

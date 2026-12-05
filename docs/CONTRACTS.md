@@ -49,9 +49,9 @@
 | `POST` | `/api/leads/{id}/take` | `clinic_operator`, `clinic_admin` | Быстрое действие «Взять в работу»: `status = 'work'`, `assignee_id = currentUser`, `assignee_label = full_name` + запись в `lead_events` в `pgx.Tx` | implemented (CRM-4) |
 | `POST` | `/api/leads/{id}/done` | `clinic_operator`, `clinic_admin` | Быстрое действие «Записан»: `status = 'done'` (опц. `{note, external_ref, amount_kzt}`) + запись в `lead_events` в `pgx.Tx` | implemented (CRM-4) |
 | `POST` | `/api/leads/{id}/nocall` | `clinic_operator`, `clinic_admin` | Быстрое действие «Не дозвонились»: `status = 'nocall'` (опц. `{note}`) + запись в `lead_events` в `pgx.Tx` | implemented (CRM-4) |
-| `GET` | `/api/1c/catalog` | `clinic_operator`, `clinic_admin` | Каталог филиалов и врачей 1С через `topmd-middlelayer` (опц. `?branch_id=&filial=&specialty=&q=`), таймзона `Asia/Almaty` | implemented (CRM-5) |
-| `GET` | `/api/1c/slots` | `clinic_operator`, `clinic_admin` | Свободные слоты врача через `topmd-middlelayer` (`?doctor=<id>&date=YYYY-MM-DD`, таймзона `Asia/Almaty`) | implemented (CRM-5) |
-| `POST` | `/api/leads/{id}/book` | `clinic_operator`, `clinic_admin` | Запись пациента в 1С через `topmd-middlelayer` с `idempotencyKey` и без авторетрая; в `pgx.Tx` сохраняет `external_ref`, ставит `status = 'done'`, пишет `lead_events` (`Запись в 1С`) и `audit_logs` (`lead.book_1c`) | implemented (CRM-5) |
+| `GET` | `/api/1c/catalog` | `clinic_operator`, `clinic_admin` | Каталог филиалов и врачей 1С **своей клиники** через её `topmd-middlelayer` (опц. `?branch_id=&filial=&specialty=&q=`), таймзона `Asia/Almaty`; `501` если 1С клиники не подключена | implemented (CRM-5, CRM-11) |
+| `GET` | `/api/1c/slots` | `clinic_operator`, `clinic_admin` | Свободные слоты врача своей клиники через её `topmd-middlelayer` (`?doctor=<id>&date=YYYY-MM-DD`, таймзона `Asia/Almaty`); `501` если 1С клиники не подключена | implemented (CRM-5, CRM-11) |
+| `POST` | `/api/leads/{id}/book` | `clinic_operator`, `clinic_admin` | Запись пациента в 1С своей клиники через её `topmd-middlelayer` с `idempotencyKey` и без авторетрая; в `pgx.Tx` сохраняет `external_ref`, ставит `status = 'done'`, пишет `lead_events` (`Запись в 1С`) и `audit_logs` (`lead.book_1c`); `501` если 1С клиники не подключена | implemented (CRM-5, CRM-11) |
 | `POST` | `/api/webhooks/omnichannel` | `X-Webhook-Secret` | Приём входящего сообщения WhatsApp/Instagram или эскалации бота (`state = 'need_operator'`) от `omnichannel_topmd` с Valkey-дедупликацией `event_id` (`SET NX EX 300`), автосклейкой за 1 час, ночным правилом и SSE-пушем | implemented (CRM-7) |
 | `POST` | `/api/webhooks/voice` | `X-Webhook-Secret` | Приём завершённого звонка `HubTalk` (транскрипт, ИИ-сводка, длительность, ночной перезвон → задача `scope='clinic'` на 08:00 следующего дня) с Valkey-дедупликацией и SSE-пушем | implemented (CRM-7) |
 | `POST` | `/api/webhooks/binotel` | `X-Webhook-Secret` | Приём события исходящего звонка оператора из `Binotel` (запись `Сверка с Binotel` в `lead_events` строго в рамках `organization_id` + SSE `lead.updated`) | implemented (CRM-7) |
@@ -213,6 +213,7 @@
   - Возвращает `{"branches": [...], "doctors": [...], "timezone": "Asia/Almaty", "source": "fixtures"|"http"}`.
 - **`GET /api/1c/slots?doctor=<id>&date=YYYY-MM-DD`** (только `clinic_operator`, `clinic_admin`; принимаются также алиасы `doctor_id`/`doctorId`, при пустой `date` берётся текущая дата в `Asia/Almaty`)
   - Возвращает `{"doctor_id", "doctor_name", "branch_id", "branch_name", "date", "timezone": "Asia/Almaty", "slots": [{"start": "09:00", "end": "09:30", "datetime": "...+05:00", "available": true}]}`.
+- **Маршрутизация по клинике (CRM-11):** все три эндпоинта выбирают клиент `topmd-middlelayer` строго по `organization_id` авторизованного пользователя (`ClientRegistry.ClientForOrg`). `organization_id` из запроса не принимается; общего клиента «по умолчанию» нет.
 - **`POST /api/leads/{id}/book`** (только `clinic_operator`, `clinic_admin`, строгая изоляция по `organization_id` из контекста)
   - Request:
     ```json
@@ -234,6 +235,7 @@
     - `400 Bad Request` — ошибка валидации CRM или `topmd-middlelayer` (`code: "validation_error" | "doctor_not_found" | ...`).
     - `403 Forbidden` — роль не `clinic_operator`/`clinic_admin`.
     - `404 Not Found` — заявка не найдена или принадлежит чужой клинике.
+    - `501 Not Implemented` — у клиники пользователя не подключена 1С (`code: "integration_not_configured"`, `retry_allowed: false`); запрос не уходит ни в один `topmd-middlelayer`. Тот же ответ у `GET /api/1c/catalog` и `GET /api/1c/slots`.
     - `409 Conflict` — бизнес-отказ 1С (HTTP `200` + `ok: false`, например `"время заняли"`, `retry_allowed: false`).
     - `503 Service Unavailable` — 1С недоступна или прогрев кэша (`warming: true`, `code: "warming"`, `retry_allowed: true`).
     - `504 Gateway Timeout` — таймаут/обрыв при `Book`, исход неопределён (`code: "book_timeout_uncertain"`, `retry_allowed: false`).
@@ -244,9 +246,17 @@
 
 ### 3.1. 1С через `topmd-middlelayer`
 - **Прямые вызовы 1С запрещены:** вся работа с 1С идёт строго через `MiddlelayerClient` (`backend/internal/adapters/middlelayer/`).
+- **Мультитенантная маршрутизация (CRM-11):** `BookingService` получает `middlelayer.ClientRegistry` и для каждого вызова резолвит клиент через `ClientForOrg(principal.OrganizationID)`. Сначала проверяется роль (`403`), затем наличие интеграции: клиника без 1С получает `ErrIntegrationNotConfigured` → `501` (fail-closed, без проксирования в чужой `MIDDLEWARE_URL`).
 - **Режимы (`CRM_SOURCE`):**
-  - `fixtures` (`FixturesClient`) — in-memory демо-данные врачей и филиалов клиники «Рахат» («Жетысу», «Тлендиева», «Абая — Манаса») с поддержкой идемпотентности `idempotencyKey`, резервации/освобождения слотов и отмены.
-  - `http` (`HTTPClient`) — боевой клиент к `MIDDLEWARE_URL`.
+  - `fixtures` (`NewFixturesRegistry`) — отдельный in-memory `FixturesClient` на каждую клинику со своим каталогом, пулом слотов, `idempotencyKey` и записями:
+    - `rakhat` — филиалы «Жетысу», «Тлендиева», «Абая — Манаса», врачи `doc-*`, `external_ref` вида `1c-rakhat-YYYYMMDD-N`;
+    - `ndda` — «NDDA — Основной корпус», «NDDA — Диагностика», врачи `ndda-doc-*`, `external_ref` вида `1c-ndda-YYYYMMDD-N`.
+    ID врачей и филиалов не пересекаются: врач чужой клиники → `400 doctor_not_found`. `Book` с `organizationId`, не совпадающим с клиникой клиента, отклоняется (`400 organization_mismatch`).
+  - `http` (`NewHTTPRegistryFromEnv`) — отдельный `HTTPClient` на каждую клинику:
+    - `MIDDLEWARE_URL_<ORG>` + `SITE_API_KEY_<ORG>`, где `<ORG>` — `organization_id` в верхнем регистре (`rakhat` → `RAKHAT`, `topmd_internal` → `TOPMD_INTERNAL`); `organization_id` должен состоять из `[a-z0-9_]`.
+    - Старая пара `MIDDLEWARE_URL` + `SITE_API_KEY` допускается только вместе с `MIDDLEWARE_DEFAULT_ORG=<org_id>` и обслуживает ровно эту клинику.
+    - Ошибка конфигурации останавливает запуск сервера: нет ключа к адресу, некорректный URL, `MIDDLEWARE_URL` без `MIDDLEWARE_DEFAULT_ORG`, одна клиника задана дважды, суффикс не из `[A-Z0-9_]`. В тексте ошибки только имена переменных, без значений.
+    - Если ни одна клиника не настроена, сервер стартует с предупреждением, и все клиники получают `501`.
 - **Базовый путь:** `/api/site/*`
   - `GET /api/site/catalog` (`GetCatalog`)
   - `GET /api/site/availability` (`GetAvailability`)
@@ -255,7 +265,7 @@
   - `POST /api/site/cancel` (`Cancel`)
   - `GET /api/site/appointments?phone=` (`GetAppointments`)
 - **Заголовки и безопасность:**
-  - `X-Site-Key` из env `SITE_API_KEY` (секрет никогда не логируется; старый утёкший `AGENT_FUNCTION_SECRET` не используется).
+  - `X-Site-Key` из env `SITE_API_KEY_<ORG>` своей клиники (или `SITE_API_KEY` для `MIDDLEWARE_DEFAULT_ORG`); секреты никогда не логируются; старый утёкший `AGENT_FUNCTION_SECRET` не используется.
   - `X-Timezone: Asia/Almaty` (все даты и слоты обрабатываются в `Asia/Almaty`, `+05:00`).
   - `Idempotency-Key` дублирует поле `idempotencyKey` из JSON-тела на `POST /api/site/book`.
 - **Идемпотентность и маркеры комментария (`Book`):**

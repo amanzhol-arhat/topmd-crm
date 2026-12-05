@@ -83,24 +83,17 @@ func main() {
 		realtimeBroker = valkeyClient
 	}
 
-	var mlClient middlelayer.MiddlelayerClient
-	if source == "fixtures" {
-		mlClient = middlelayer.NewFixturesClient()
-		logger.Info("initialized middlelayer adapter", "mode", "fixtures")
+	// 1C adapters are resolved strictly per organization_id (fixtures per clinic, or
+	// MIDDLEWARE_URL_<ORG>/SITE_API_KEY_<ORG>); misconfiguration fails startup.
+	mlRegistry, err := middlelayer.NewRegistryFromEnv(source, os.Environ(), logger)
+	if err != nil {
+		logger.Error("failed to initialize topmd-middlelayer adapters", "err", err)
+		os.Exit(1)
+	}
+	if orgs := mlRegistry.Organizations(); len(orgs) == 0 {
+		logger.Warn("no 1C integrations configured; /api/1c/* and booking return 501 for every clinic", "mode", source)
 	} else {
-		middlewareURL := os.Getenv("MIDDLEWARE_URL")
-		siteAPIKey := os.Getenv("SITE_API_KEY")
-		httpClient, err := middlelayer.NewHTTPClient(middlelayer.HTTPConfig{
-			BaseURL: middlewareURL,
-			SiteKey: siteAPIKey,
-			Logger:  logger,
-		})
-		if err != nil {
-			logger.Error("failed to initialize topmd-middlelayer HTTP client", "err", err)
-			os.Exit(1)
-		}
-		mlClient = httpClient
-		logger.Info("initialized middlelayer adapter", "mode", "http", "base_url", middlewareURL)
+		logger.Info("initialized middlelayer adapters", "mode", source, "organizations", orgs)
 	}
 
 	healthSvc := service.NewHealthService(pgChecker, vkChecker, source)
@@ -120,7 +113,7 @@ func main() {
 		taskSvc = service.NewTaskService(queries)
 		leadSvc = service.NewLeadService(queries, service.NewPgxLeadTxRunner(pool, queries), logger)
 		leadSvc.SetPublisher(realtimeSvc)
-		bookingSvc = service.NewBookingService(queries, service.NewPgxBookingTxRunner(pool, queries), mlClient, logger)
+		bookingSvc = service.NewBookingService(queries, service.NewPgxBookingTxRunner(pool, queries), mlRegistry, logger)
 		bookingSvc.SetPublisher(realtimeSvc)
 		webhookSvc = service.NewWebhookService(queries, service.NewPgxWebhookTxRunner(pool, queries), dedupStore, realtimeSvc, source, logger)
 	}

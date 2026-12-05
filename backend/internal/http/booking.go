@@ -141,6 +141,12 @@ func writeBookingError(w http.ResponseWriter, err error) {
 	hasAPI := errors.As(err, &apiErr)
 
 	switch {
+	case errors.Is(err, middlelayer.ErrIntegrationNotConfigured):
+		writeJSON(w, http.StatusNotImplemented, integrationErrorResponse{
+			Error:        "1C integration is not configured for this clinic",
+			Code:         "integration_not_configured",
+			RetryAllowed: false,
+		})
 	case errors.Is(err, middlelayer.ErrValidation):
 		resp := integrationErrorResponse{Error: "validation error", Code: "validation_error"}
 		if hasAPI {
