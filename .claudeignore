@@ -1,0 +1,28 @@
+# Secrets
+.env
+.env.*
+
+# Dependencies & Lockfiles
+node_modules/
+package-lock.json
+go.sum
+
+# Build outputs & binaries
+dist/
+build/
+bin/
+backend/bin/
+backend/tmp/
+*.exe
+*.dll
+*.so
+*.dylib
+*.out
+*.test
+*.wasm
+
+# Test artifacts & OS junk
+playwright-report/
+test-results/
+coverage/
+.DS_Store
