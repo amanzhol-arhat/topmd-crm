@@ -98,19 +98,23 @@ func main() {
 
 	healthSvc := service.NewHealthService(pgChecker, vkChecker, source)
 	var (
-		authSvc     *service.AuthService
-		contactSvc  *service.ContactService
-		taskSvc     *service.TaskService
-		leadSvc     *service.LeadService
-		bookingSvc  *service.BookingService
-		realtimeSvc *service.RealtimeService
-		webhookSvc  *service.WebhookService
+		authSvc      *service.AuthService
+		contactSvc   *service.ContactService
+		taskSvc      *service.TaskService
+		projectSvc   *service.ProjectService
+		analyticsSvc *service.AnalyticsService
+		leadSvc      *service.LeadService
+		bookingSvc   *service.BookingService
+		realtimeSvc  *service.RealtimeService
+		webhookSvc   *service.WebhookService
 	)
 	if queries != nil {
 		realtimeSvc = service.NewRealtimeService(realtimeBroker, queries, logger)
 		authSvc = service.NewAuthService(queries, jwtSecret, service.DefaultTokenTTL)
 		contactSvc = service.NewContactService(queries, logger)
 		taskSvc = service.NewTaskService(queries)
+		projectSvc = service.NewProjectService(queries)
+		analyticsSvc = service.NewAnalyticsService(queries)
 		leadSvc = service.NewLeadService(queries, service.NewPgxLeadTxRunner(pool, queries), logger)
 		leadSvc.SetPublisher(realtimeSvc)
 		bookingSvc = service.NewBookingService(queries, service.NewPgxBookingTxRunner(pool, queries), mlRegistry, logger)
@@ -123,6 +127,8 @@ func main() {
 		Auth:          authSvc,
 		Contacts:      contactSvc,
 		Tasks:         taskSvc,
+		Projects:      projectSvc,
+		Analytics:     analyticsSvc,
 		Leads:         leadSvc,
 		Booking:       bookingSvc,
 		Webhooks:      webhookSvc,

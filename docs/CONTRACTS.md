@@ -39,8 +39,15 @@
 | `GET` | `/api/contacts` | `clinic_operator`, `clinic_admin`, `topmd_support` | Список контактов: для клиник — строго своя `organization_id`; для `topmd_support` — только клиники с `support_access = true` (опц. `?organization_id=rakhat`) в режиме PII Masking | implemented (CRM-3) |
 | `GET` | `/api/contacts/{id}` | `clinic_operator`, `clinic_admin`, `topmd_support` | Карточка контакта (`404` при запросе чужой клиники; PII Masking для `topmd_support`) | implemented (CRM-3) |
 | `POST` | `/api/contacts/{id}/reveal` | `topmd_support` | Раскрытие полного ФИО/телефона с обязательным `reason` и синхронной записью в `audit_logs` (`action = 'pii.reveal_phone'`) | implemented (CRM-3) |
-| `GET` | `/api/tasks` | `clinic_operator`, `clinic_admin`, `topmd_team` | Список задач: клиники видят строго `scope = 'clinic'` своей `organization_id`; `topmd_team` — только `scope = 'internal'` | implemented (CRM-3) |
-| `GET` | `/api/tasks/{id}` | `clinic_operator`, `clinic_admin`, `topmd_team` | Задача по ID с проверкой `organization_id` и `scope` (`404` при попытке клиники прочитать `internal` или чужую клинику) | implemented (CRM-3) |
+| `GET` | `/api/tasks` | `clinic_operator`, `clinic_admin`, `topmd_team` | Список задач с `project_name` и `lead_code`: клиники видят строго `scope = 'clinic'` своей `organization_id`; `topmd_team` — только `scope = 'internal'` (всех организаций, опц. `?organization_id=`) | implemented (CRM-3, CRM-9) |
+| `GET` | `/api/tasks/{id}` | `clinic_operator`, `clinic_admin`, `topmd_team` | Задача по ID с проверкой `organization_id` и `scope` (`404` при попытке клиники прочитать `internal` или чужую клинику, а `topmd_team` — задачу `clinic`) | implemented (CRM-3, CRM-9) |
+| `POST` | `/api/tasks` | `clinic_operator`, `clinic_admin`, `topmd_team` | Создание задачи: клиники — только `scope = 'clinic'` в своей организации (`internal` → `403`); `topmd_team` — только `scope = 'internal'` (`clinic` → `403`), `organization_id` из тела валидируется | implemented (CRM-9) |
+| `PATCH` | `/api/tasks/{id}` | `clinic_operator`, `clinic_admin`, `topmd_team` | Частичное обновление `title`, `project_id`, `assignee_id`/`assignee_label`, `due_at` (`null` — снять срок), `is_done`; `scope`, `organization_id`, `lead_id` неизменяемы | implemented (CRM-9) |
+| `POST` | `/api/tasks/{id}/toggle` | `clinic_operator`, `clinic_admin`, `topmd_team` | Переключение `is_done` в рамках видимых `organization_id` и `scope` (`404` для чужих, `internal` у клиник и `clinic` у `topmd_team`) | implemented (CRM-9) |
+| `GET` | `/api/projects` | `clinic_operator`, `clinic_admin`, `topmd_team` | Карточки проектов внедрения со счётчиками `leads_count`, `active_leads_count`, `open_tasks_count`; клиники — только своя организация и только задачи `scope = 'clinic'` в счётчике; `topmd_team` — все организации (опц. `?organization_id=`), счётчик по `clinic` + `internal` | implemented (CRM-9) |
+| `POST` | `/api/projects` | `topmd_team` | Создание проекта внедрения в указанной (валидируемой) организации | implemented (CRM-9) |
+| `PATCH` | `/api/projects/{id}` | `topmd_team` | Частичное обновление `name`, `channel`, `state`, `tags`, `current_status`, `next_step` | implemented (CRM-9) |
+| `GET` | `/api/analytics/summary` | `clinic_operator`, `clinic_admin`, `topmd_team`, `topmd_support` | KPI «Аналитики» (без PII): клиники — своя организация; `topmd_team` — все (опц. `?organization_id=`); `topmd_support` — только `support_access = true` | implemented (CRM-9) |
 | `GET` | `/api/audit-logs` | `clinic_admin` | Просмотр последних записей `audit_logs` строго по своей `organization_id` (опц. `?limit=50`, макс. `200`) | implemented (CRM-3) |
 | `GET` | `/api/leads` | `clinic_operator`, `clinic_admin`, `topmd_support` | Список заявок с фильтрами `?channel=all\|voice\|wa\|ig&status=&q=` и агрегатами (`total_count`, `in_work_count`, `in_work_amount_kzt`, `by_status`); для `topmd_support` — PII Masking и только клиники с `support_access = true` | implemented (CRM-4) |
 | `GET` | `/api/leads/{id}` | `clinic_operator`, `clinic_admin`, `topmd_support` | Детальная карточка заявки с `contact`, `ai_summary` и отсортированным массивом `timeline` (`lead_events`) | implemented (CRM-4) |
@@ -239,6 +246,48 @@
     - `409 Conflict` — бизнес-отказ 1С (HTTP `200` + `ok: false`, например `"время заняли"`, `retry_allowed: false`).
     - `503 Service Unavailable` — 1С недоступна или прогрев кэша (`warming: true`, `code: "warming"`, `retry_allowed: true`).
     - `504 Gateway Timeout` — таймаут/обрыв при `Book`, исход неопределён (`code: "book_timeout_uncertain"`, `retry_allowed: false`).
+
+### 2.5. Контракт Задач, Проектов и Аналитики (CRM-9)
+
+- **Видимость задач** (`organization_id` всегда из контекста, кроме валидируемого `organization_id` у `topmd_team`):
+
+| Роль | Чтение | Создание | `PATCH` / `toggle` |
+| :--- | :--- | :--- | :--- |
+| `clinic_operator`, `clinic_admin` | `scope = 'clinic'` своей организации | только `scope = 'clinic'` своей организации; `project_id`, `lead_id`, `assignee_id` проверяются в той же организации | только видимые задачи, иначе `404` |
+| `topmd_team` | только `scope = 'internal'` всех организаций (правило CRM-3) | только `scope = 'internal'` (`clinic` → `403`); `organization_id` по умолчанию `topmd_internal`; `lead_id` → `403` | только видимые задачи, задачи `clinic` → `404` |
+| `topmd_support` | `403` | `403` | `403` |
+
+- **Нагрузка клиник для `topmd_team`** видна только агрегатами: `open_tasks_count` в `GET /api/projects` (по `clinic` + `internal`) и KPI в `GET /api/analytics/summary`. Строки задач `scope = 'clinic'` (названия, ответственные, сроки) команде не отдаются.
+
+- **`POST /api/tasks`**
+  - Request: `{"title": "Перезвонить по L-1041", "scope": "clinic", "organization_id": "rakhat", "project_id": "<uuid>", "lead_id": "<uuid>", "assignee_id": "<uuid>", "assignee_label": "Оператор 2", "due_at": "2026-12-07T09:00:00+05:00"}` (обязателен только `title`; `organization_id` учитывается только для `topmd_team`).
+  - Ответственный: `assignee_id` должен быть активным пользователем организации задачи (для `topmd_team` — также своей организации); без `assignee_id` и `assignee_label` ответственным становится текущий пользователь.
+  - Response `201 Created`: `TaskDTO` (`id`, `organization_id`, `project_id`, `project_name`, `lead_id`, `lead_code`, `scope`, `title`, `assignee_id`, `assignee_label`, `due_at`, `is_done`, `created_at`).
+  - Errors: `400` (пустой/длинный `title`, невалидный `due_at`, проект/заявка/ответственный не из организации задачи, неизвестная организация), `403` (клиника создаёт `internal`, `topmd_team` создаёт `clinic` или передаёт `lead_id`, `topmd_support`).
+- **`PATCH /api/tasks/{id}`** — Request (все поля опциональны): `{"title": "...", "project_id": "", "assignee_id": "", "assignee_label": "...", "due_at": null, "is_done": true}`. Пустая строка в `project_id` / `assignee_id` снимает привязку, `due_at: null` или `""` снимает срок. Response `200 OK`: `TaskDTO`.
+- **`POST /api/tasks/{id}/toggle`** — без тела, Response `200 OK`: `TaskDTO` с инвертированным `is_done`.
+- **`GET /api/projects`** — Response `200 OK`: `{"items": [ProjectDTO]}`, где `ProjectDTO` = `id`, `organization_id`, `organization_name`, `name`, `channel` (`voice|wa|ig|analytics|internal`), `state` (`prod|test|pilot|dev`), `tags[]`, `current_status`, `next_step`, `leads_count`, `active_leads_count` (`new|work|cb`), `open_tasks_count` (`is_done = false`, для клиник — только `scope = 'clinic'`), `created_at`. Сортировка: `prod` → `test` → `pilot` → `dev`, затем по имени.
+- **`POST /api/projects`** (`topmd_team`) — Request: `{"organization_id": "ndda", "name": "Instagram NDDA", "channel": "ig", "state": "dev", "tags": ["Instagram"], "current_status": "...", "next_step": "..."}` (`name`, `channel` обязательны; `state` по умолчанию `dev`; теги очищаются от пустых и дублей). Response `201 Created`: `ProjectDTO`.
+- **`PATCH /api/projects/{id}`** (`topmd_team`) — частичное обновление тех же полей, Response `200 OK`: `ProjectDTO`; `404` если проект не найден.
+- **`GET /api/analytics/summary[?organization_id=]`** — Response `200 OK`:
+    ```json
+    {
+      "organization_ids": ["rakhat"],
+      "total_leads": 12,
+      "done_count": 3,
+      "done_percent": 25,
+      "night_callbacks": 4,
+      "night_callbacks_waiting": 2,
+      "in_work_count": 6,
+      "in_work_amount_kzt": 84500,
+      "by_status": [{"key": "new", "label": "Новая", "count": 3, "amount_kzt": 30000}],
+      "by_channel": [{"key": "voice", "label": "Голос", "count": 6, "amount_kzt": 0}],
+      "generated_at": "2026-12-06T04:00:00Z"
+    }
+    ```
+  - Формулы (как в прототипе `112.html`): `done_percent = round(done / max(total, 1) × 100)`; `night_callbacks` — заявки `lead_type = 'Ночной перезвон'`, `night_callbacks_waiting` — из них в `new|cb`; `in_work_*` — `new|work|cb`. `by_status` всегда содержит 6 этапов канбана, `by_channel` — `voice`, `wa`, `ig`.
+  - Каждый SQL-агрегат считается строго по одной `organization_id`; сводка по нескольким организациям собирается в сервисе. `?organization_id` у клиник игнорируется; у `topmd_team` неизвестная организация → `404`; у `topmd_support` организация без `support_access` → `403`.
+  - Фронтенд перезапрашивает сводку на каждое SSE-событие `lead.*` / `dialog.*` (`realtimeTick`), поэтому KPI пересчитываются без перезагрузки страницы.
 
 ---
 

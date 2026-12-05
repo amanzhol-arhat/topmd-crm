@@ -1,18 +1,22 @@
 import type {
+  AnalyticsSummary,
   BookLeadPayload,
   BookLeadResult,
   CatalogResponse,
   ChannelFilter,
   CreateLeadPayload,
   CreateLeadResult,
+  CreateTaskPayload,
   HealthReport,
   LeadDetailDTO,
   LeadListResponse,
   LeadStageId,
+  ProjectDTO,
   RevealContactResult,
   SlotsResponse,
   TaskDTO,
   UpdateLeadPayload,
+  UpdateTaskPayload,
   UserProfile,
 } from "@/types/crm";
 
@@ -250,6 +254,44 @@ export async function revealContactPII(
 export async function listTasks(): Promise<TaskDTO[]> {
   const data = await requestJSON<{ items: TaskDTO[] }>("/api/tasks");
   return data.items ?? [];
+}
+
+export async function createTask(payload: CreateTaskPayload): Promise<TaskDTO> {
+  return requestJSON<TaskDTO>("/api/tasks", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateTask(
+  id: string,
+  payload: UpdateTaskPayload,
+): Promise<TaskDTO> {
+  return requestJSON<TaskDTO>(`/api/tasks/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function toggleTask(id: string): Promise<TaskDTO> {
+  return requestJSON<TaskDTO>(
+    `/api/tasks/${encodeURIComponent(id)}/toggle`,
+    { method: "POST" },
+  );
+}
+
+export async function listProjects(): Promise<ProjectDTO[]> {
+  const data = await requestJSON<{ items: ProjectDTO[] }>("/api/projects");
+  return data.items ?? [];
+}
+
+export async function fetchAnalyticsSummary(
+  organizationId?: string,
+): Promise<AnalyticsSummary> {
+  const suffix = organizationId
+    ? `?organization_id=${encodeURIComponent(organizationId)}`
+    : "";
+  return requestJSON<AnalyticsSummary>(`/api/analytics/summary${suffix}`);
 }
 
 /**

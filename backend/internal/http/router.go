@@ -19,6 +19,8 @@ type RouterOptions struct {
 	Auth          *service.AuthService
 	Contacts      *service.ContactService
 	Tasks         *service.TaskService
+	Projects      *service.ProjectService
+	Analytics     *service.AnalyticsService
 	Leads         *service.LeadService
 	Booking       *service.BookingService
 	Webhooks      *service.WebhookService
@@ -41,6 +43,8 @@ func NewRouter(opts RouterOptions) http.Handler {
 	ah := &authHandler{svc: opts.Auth, cookieSecure: opts.CookieSecure}
 	ch := &contactHandler{svc: opts.Contacts}
 	th := &taskHandler{svc: opts.Tasks}
+	ph := &projectHandler{svc: opts.Projects}
+	anh := &analyticsHandler{svc: opts.Analytics}
 	lh := &leadHandler{svc: opts.Leads}
 	bh := &bookingHandler{svc: opts.Booking}
 	wh := &webhookHandler{svc: opts.Webhooks, source: opts.Source}
@@ -101,7 +105,24 @@ func NewRouter(opts RouterOptions) http.Handler {
 				)).Group(func(tr chi.Router) {
 					tr.Get("/tasks", th.List)
 					tr.Get("/tasks/{id}", th.Get)
+					tr.Post("/tasks", th.Create)
+					tr.Patch("/tasks/{id}", th.Update)
+					tr.Post("/tasks/{id}/toggle", th.Toggle)
+
+					tr.Get("/projects", ph.List)
 				})
+
+				authed.With(RequireRoles(service.RoleTopMDTeam)).Group(func(pr chi.Router) {
+					pr.Post("/projects", ph.Create)
+					pr.Patch("/projects/{id}", ph.Update)
+				})
+
+				authed.With(RequireRoles(
+					service.RoleClinicOperator,
+					service.RoleClinicAdmin,
+					service.RoleTopMDTeam,
+					service.RoleTopMDSupport,
+				)).Get("/analytics/summary", anh.Summary)
 
 				authed.With(RequireRoles(service.RoleClinicAdmin)).
 					Get("/audit-logs", ch.ListAuditLogs)
