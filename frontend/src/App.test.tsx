@@ -1,18 +1,86 @@
-import { render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 
-describe("App", () => {
+const DEMO_USER = {
+  id: "00000000-0000-4000-8000-000000000101",
+  organization_id: "rakhat",
+  organization_name: "Клиника «Рахат»",
+  email: "operator@rakhat.kz",
+  full_name: "Оператор 1 (Айгерим)",
+  role: "clinic_operator",
+  pii_masked: false,
+};
+
+const DEMO_LEADS_RESPONSE = {
+  items: [
+    {
+      id: "00000000-0000-4000-8000-000000000401",
+      code: "L-1041",
+      organization_id: "rakhat",
+      contact_id: "00000000-0000-4000-8000-000000000301",
+      channel: "voice",
+      lead_type: "Ночной перезвон",
+      status: "new",
+      need: "Приём терапевта и ОАК утром (филиал Жетысу)",
+      ai_summary: "Пациентка звонила в 22:40, просила перезвонить утром.",
+      amount_kzt: 15000,
+      assignee_label: "Бот",
+      contact: {
+        id: "00000000-0000-4000-8000-000000000301",
+        organization_id: "rakhat",
+        display_name: "Айгуль Нурланова",
+        phone: "+77015550134",
+        ig_username: null,
+        language: "ru",
+        last_filial: "Жетысу",
+        pii_masked: false,
+        created_at: "2026-12-05T10:00:00Z",
+      },
+      created_at: "2026-12-05T10:00:00Z",
+      updated_at: "2026-12-05T10:00:00Z",
+    },
+  ],
+  aggregates: {
+    total_count: 1,
+    in_work_count: 1,
+    in_work_amount_kzt: 84500,
+    by_status: {
+      new: { count: 3, amount_kzt: 37500 },
+      work: { count: 2, amount_kzt: 32000 },
+      cb: { count: 2, amount_kzt: 15000 },
+      done: { count: 1, amount_kzt: 22000 },
+      nocall: { count: 1, amount_kzt: 8500 },
+      ref: { count: 1, amount_kzt: 0 },
+    },
+  },
+};
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  } as Response;
+}
+
+describe("App shell, login, navigation badges and v2 placeholders", () => {
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/");
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("renders TopMD CRM shell and healthcheck status", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
+  it("redirects unauthenticated user to /login and logs in into AppShell with live badges", async () => {
+    let authed = false;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/healthz") {
+        return jsonResponse({
           status: "ok",
           source: "fixtures",
           timestamp: "2026-12-05T16:00:00Z",
@@ -20,16 +88,115 @@ describe("App", () => {
             postgres: { status: "ok" },
             valkey: { status: "ok" },
           },
-        }),
-      }),
-    );
+        });
+      }
+      if (url === "/api/auth/me") {
+        return authed
+          ? jsonResponse({ user: DEMO_USER })
+          : jsonResponse({ error: "unauthorized" }, 401);
+      }
+      if (url === "/api/auth/login") {
+        authed = true;
+        return jsonResponse({ user: DEMO_USER });
+      }
+      if (url === "/api/auth/logout") {
+        authed = false;
+        return jsonResponse({ status: "ok" });
+      }
+      if (url.startsWith("/api/leads")) {
+        return jsonResponse(DEMO_LEADS_RESPONSE);
+      }
+      if (url === "/api/tasks") {
+        return jsonResponse({
+          items: [
+            {
+              id: "t-1",
+              organization_id: "rakhat",
+              scope: "clinic",
+              title: "Просроченный перезвон",
+              assignee_label: "Оператор 1",
+              due_at: "2020-01-01T10:00:00Z",
+              is_done: false,
+              created_at: "2020-01-01T09:00:00Z",
+            },
+            {
+              id: "t-2",
+              organization_id: "rakhat",
+              scope: "clinic",
+              title: "Выполненная задача",
+              assignee_label: "Оператор 1",
+              due_at: "2020-01-01T10:00:00Z",
+              is_done: true,
+              created_at: "2020-01-01T09:00:00Z",
+            },
+          ],
+        });
+      }
+      if (url.startsWith("/api/dialogs")) {
+        return jsonResponse({ items: [{ id: "d-1" }, { id: "d-2" }] });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
 
     render(<App />);
 
-    expect(screen.getByText("TopMD CRM")).toBeInTheDocument();
+    // Unauthenticated redirects to /login
     await waitFor(() => {
-      expect(screen.getByText("Демо-данные")).toBeInTheDocument();
+      expect(screen.getByText("Вход в систему")).toBeInTheDocument();
     });
-    expect(screen.getAllByText("ok")).toHaveLength(3);
+    expect(window.location.pathname).toBe("/login");
+    expect(screen.getByText("Демо-данные")).toBeInTheDocument();
+
+    // Submit login form
+    fireEvent.click(screen.getByRole("button", { name: "Войти" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("leads-kanban")).toBeInTheDocument();
+    });
+
+    // All 9 sidebar items are rendered
+    for (const label of [
+      "Заявки",
+      "Диалоги",
+      "Контакты",
+      "Проекты",
+      "Задачи",
+      "Аналитика",
+      "Автоматизация",
+      "Документы",
+      "База знаний",
+    ]) {
+      expect(screen.getByRole("button", { name: new RegExp(label) })).toBeInTheDocument();
+    }
+
+    // Live red badges (#D93636)
+    await waitFor(() => {
+      expect(screen.getByTestId("nav-badge-leads")).toHaveTextContent("3");
+      expect(screen.getByTestId("nav-badge-tasks")).toHaveTextContent("1");
+      expect(screen.getByTestId("nav-badge-dialogs")).toHaveTextContent("2");
+    });
+
+    // Header search + Demo badge + user
+    expect(
+      screen.getByPlaceholderText("пациент, телефон, врач, заявка"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Демо-данные")).toBeInTheDocument();
+    expect(screen.getByText("Оператор 1 (Айгерим)")).toBeInTheDocument();
+
+    // Navigate to v2 placeholder ("Автоматизация")
+    fireEvent.click(screen.getByRole("button", { name: /Автоматизация/ }));
+    expect(
+      screen.getByText("Что войдёт в следующий этап (v2)"),
+    ).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/automation");
+
+    // Logout returns to /login
+    fireEvent.click(screen.getByRole("button", { name: /Выйти/ }));
+    await waitFor(() => {
+      expect(screen.getByText("Вход в систему")).toBeInTheDocument();
+    });
+    expect(window.location.pathname).toBe("/login");
   });
 });

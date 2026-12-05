@@ -29,6 +29,24 @@
   --stage-done: #23955b;
   --stage-nocall: #6b7884;
   --stage-ref: #c9483b;
+
+  /* Channels */
+  --ch-voice-bg: #e3eefb;
+  --ch-voice-fg: #16539a;
+  --ch-wa-bg: #e2f4ea;
+  --ch-wa-fg: #156b3b;
+  --ch-ig-bg: #fbe8f2;
+  --ch-ig-fg: #9c2264;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
 }
 
 body {

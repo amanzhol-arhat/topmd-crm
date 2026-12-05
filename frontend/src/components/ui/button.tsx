@@ -11,10 +11,15 @@ const buttonVariants = cva(
         outline:
           "border border-[#DCE3EA] bg-white text-[#1B2733] hover:bg-[#EEF2F6]",
         ghost: "text-[#33414E] hover:bg-[#EEF2F6]",
+        success: "bg-[#23955B] text-white hover:bg-[#1B7A4A]",
+        danger: "bg-[#D93636] text-white hover:bg-[#B42323]",
+        subtle: "bg-[#EEF2F6] text-[#1B2733] hover:bg-[#DCE3EA]",
       },
       size: {
         default: "h-9 px-4 py-2",
         sm: "h-8 px-3 text-xs",
+        xs: "h-7 px-2.5 text-xs",
+        icon: "h-8 w-8 p-0",
       },
     },
     defaultVariants: {

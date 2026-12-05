@@ -1,0 +1,326 @@
+export type UserRole =
+  | "clinic_operator"
+  | "clinic_admin"
+  | "topmd_team"
+  | "topmd_support";
+
+export interface UserProfile {
+  id: string;
+  organization_id: string;
+  organization_name: string;
+  email: string;
+  full_name: string;
+  role: UserRole;
+  pii_masked: boolean;
+}
+
+export interface DependencyStatus {
+  status: string;
+  error?: string;
+}
+
+export interface HealthReport {
+  status: string;
+  source: string;
+  timestamp: string;
+  dependencies: Record<string, DependencyStatus>;
+}
+
+export type LeadStageId = "new" | "work" | "cb" | "done" | "nocall" | "ref";
+export type LeadChannelId = "voice" | "wa" | "ig";
+export type ChannelFilter = "all" | LeadChannelId;
+
+export interface StageConfig {
+  id: LeadStageId;
+  label: string;
+  shortLabel: string;
+  color: string;
+  softBg: string;
+}
+
+export const STAGES: readonly StageConfig[] = [
+  {
+    id: "new",
+    label: "Новая",
+    shortLabel: "Новая",
+    color: "#2F80ED",
+    softBg: "#EBF3FE",
+  },
+  {
+    id: "work",
+    label: "В работе",
+    shortLabel: "В работе",
+    color: "#C98A00",
+    softBg: "#FDF5E1",
+  },
+  {
+    id: "cb",
+    label: "Перезвонить",
+    shortLabel: "Перезвонить",
+    color: "#8E5BD9",
+    softBg: "#F3ECFC",
+  },
+  {
+    id: "done",
+    label: "Записан",
+    shortLabel: "Записан",
+    color: "#23955B",
+    softBg: "#E6F5ED",
+  },
+  {
+    id: "nocall",
+    label: "Не дозвонились",
+    shortLabel: "Не дозвон.",
+    color: "#6B7884",
+    softBg: "#EEF1F4",
+  },
+  {
+    id: "ref",
+    label: "Отказ",
+    shortLabel: "Отказ",
+    color: "#C9483B",
+    softBg: "#FBECEB",
+  },
+] as const;
+
+export const STAGE_BY_ID: Record<LeadStageId, StageConfig> = {
+  new: STAGES[0],
+  work: STAGES[1],
+  cb: STAGES[2],
+  done: STAGES[3],
+  nocall: STAGES[4],
+  ref: STAGES[5],
+};
+
+export interface ChannelConfig {
+  id: LeadChannelId;
+  label: string;
+  bg: string;
+  fg: string;
+}
+
+export const CHANNELS: Record<LeadChannelId, ChannelConfig> = {
+  voice: {
+    id: "voice",
+    label: "Голос",
+    bg: "#E3EEFB",
+    fg: "#16539A",
+  },
+  wa: {
+    id: "wa",
+    label: "WhatsApp",
+    bg: "#E2F4EA",
+    fg: "#156B3B",
+  },
+  ig: {
+    id: "ig",
+    label: "Instagram",
+    bg: "#FBE8F2",
+    fg: "#9C2264",
+  },
+};
+
+export const CHANNEL_FILTERS: readonly { id: ChannelFilter; label: string }[] = [
+  { id: "all", label: "Все" },
+  { id: "voice", label: "Голос" },
+  { id: "wa", label: "WhatsApp" },
+  { id: "ig", label: "Instagram" },
+] as const;
+
+export interface ContactDTO {
+  id: string;
+  organization_id: string;
+  display_name: string;
+  phone: string | null;
+  ig_username: string | null;
+  language: string;
+  last_filial: string | null;
+  pii_masked: boolean;
+  created_at: string;
+}
+
+export interface LeadDTO {
+  id: string;
+  code: string;
+  organization_id: string;
+  project_id?: string;
+  contact_id: string;
+  channel: LeadChannelId;
+  lead_type: string;
+  status: LeadStageId;
+  need: string;
+  ai_summary: string;
+  amount_kzt: number;
+  assignee_id?: string;
+  assignee_label: string;
+  external_ref?: string | null;
+  contact: ContactDTO;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LeadEventDTO {
+  id: string;
+  lead_id: string;
+  actor_type: "bot" | "operator" | "system";
+  actor_id?: string;
+  kind: string;
+  body: string;
+  metadata?: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface LeadDetailDTO extends LeadDTO {
+  timeline: LeadEventDTO[];
+}
+
+export interface CreateLeadResult extends LeadDetailDTO {
+  deduplicated: boolean;
+}
+
+export interface LeadStatusAggregate {
+  count: number;
+  amount_kzt: number;
+}
+
+export interface LeadAggregates {
+  total_count: number;
+  in_work_count: number;
+  in_work_amount_kzt: number;
+  by_status: Record<LeadStageId, LeadStatusAggregate>;
+}
+
+export interface LeadListResponse {
+  items: LeadDTO[];
+  aggregates: LeadAggregates;
+}
+
+export interface CreateLeadPayload {
+  display_name: string;
+  phone?: string;
+  ig_username?: string;
+  channel: LeadChannelId;
+  need: string;
+  amount_kzt?: number;
+  last_filial?: string;
+  lead_type?: string;
+  status?: LeadStageId;
+  ai_summary?: string;
+}
+
+export interface UpdateLeadPayload {
+  status?: LeadStageId;
+  amount_kzt?: number;
+  need?: string;
+  ai_summary?: string;
+  external_ref?: string;
+}
+
+export interface AuditLogDTO {
+  id: string;
+  organization_id: string;
+  user_id: string;
+  action: string;
+  entity_type: string;
+  entity_id: string;
+  created_at: string;
+}
+
+export interface RevealContactResult {
+  contact: ContactDTO;
+  audit_log: AuditLogDTO;
+  reason: string;
+}
+
+export interface TaskDTO {
+  id: string;
+  organization_id: string;
+  project_id?: string;
+  lead_id?: string;
+  scope: "clinic" | "internal";
+  title: string;
+  assignee_id?: string;
+  assignee_label: string;
+  due_at?: string | null;
+  is_done: boolean;
+  created_at: string;
+}
+
+export interface BranchDTO {
+  id: string;
+  name: string;
+  address?: string;
+}
+
+export interface DoctorDTO {
+  id: string;
+  name: string;
+  specialty: string;
+  branch_id: string;
+  branch_name: string;
+  price_kzt: number;
+  duration_min: number;
+}
+
+export interface CatalogResponse {
+  branches: BranchDTO[];
+  doctors: DoctorDTO[];
+  timezone: string;
+  source: string;
+}
+
+export interface SlotDTO {
+  start: string;
+  end: string;
+  datetime: string;
+  available: boolean;
+}
+
+export interface SlotsResponse {
+  doctor_id: string;
+  doctor_name: string;
+  branch_id?: string;
+  branch_name?: string;
+  date: string;
+  timezone: string;
+  slots: SlotDTO[];
+}
+
+export interface BookLeadPayload {
+  doctor_id: string;
+  branch_id?: string;
+  date: string;
+  time: string;
+  comment?: string;
+  amount_kzt?: number;
+}
+
+export interface BookResponseDTO {
+  ok: boolean;
+  appointmentId?: string;
+  externalRef?: string;
+  idempotencyKey?: string;
+}
+
+export interface BookLeadResult {
+  lead: LeadDetailDTO;
+  booking: BookResponseDTO;
+  audit_log: AuditLogDTO;
+}
+
+export type NavSectionId =
+  | "leads"
+  | "dialogs"
+  | "contacts"
+  | "projects"
+  | "tasks"
+  | "analytics"
+  | "automation"
+  | "documents"
+  | "kb";
+
+export interface NavBadges {
+  newLeads: number;
+  needOperatorDialogs: number;
+  overdueTasks: number;
+}

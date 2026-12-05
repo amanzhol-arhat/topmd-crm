@@ -1,0 +1,280 @@
+import type {
+  BookLeadPayload,
+  BookLeadResult,
+  CatalogResponse,
+  ChannelFilter,
+  CreateLeadPayload,
+  CreateLeadResult,
+  HealthReport,
+  LeadDetailDTO,
+  LeadListResponse,
+  LeadStageId,
+  RevealContactResult,
+  SlotsResponse,
+  TaskDTO,
+  UpdateLeadPayload,
+  UserProfile,
+} from "@/types/crm";
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  readonly warming?: boolean;
+  readonly retryAllowed?: boolean;
+
+  constructor(
+    message: string,
+    status: number,
+    options?: { code?: string; warming?: boolean; retryAllowed?: boolean },
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = options?.code;
+    this.warming = options?.warming;
+    this.retryAllowed = options?.retryAllowed;
+  }
+}
+
+interface RawErrorPayload {
+  error?: string;
+  code?: string;
+  warming?: boolean;
+  retry_allowed?: boolean;
+}
+
+async function requestJSON<T>(
+  url: string,
+  init: RequestInit = {},
+): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body !== undefined && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  const res = await fetch(url, {
+    credentials: "include",
+    ...init,
+    headers,
+  });
+
+  let payload: unknown = null;
+  const text = await res.text();
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = null;
+    }
+  }
+
+  if (!res.ok) {
+    const errPayload = (payload ?? {}) as RawErrorPayload;
+    const message =
+      errPayload.error ||
+      (res.status === 401
+        ? "Требуется авторизация"
+        : res.status === 403
+          ? "Недостаточно прав для выполнения действия"
+          : `Ошибка запроса (HTTP ${res.status})`);
+    throw new ApiError(message, res.status, {
+      code: errPayload.code,
+      warming: errPayload.warming,
+      retryAllowed: errPayload.retry_allowed,
+    });
+  }
+
+  return payload as T;
+}
+
+export async function fetchHealth(): Promise<HealthReport> {
+  const res = await fetch("/healthz", { credentials: "include" });
+  return (await res.json()) as HealthReport;
+}
+
+export async function fetchMe(): Promise<UserProfile> {
+  const data = await requestJSON<{ user: UserProfile }>("/api/auth/me");
+  return data.user;
+}
+
+export async function login(
+  email: string,
+  password: string,
+): Promise<UserProfile> {
+  const data = await requestJSON<{ user: UserProfile }>("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+  return data.user;
+}
+
+export async function logout(): Promise<void> {
+  await requestJSON<{ status: string }>("/api/auth/logout", {
+    method: "POST",
+  });
+}
+
+export interface ListLeadsParams {
+  channel?: ChannelFilter;
+  status?: LeadStageId | "";
+  q?: string;
+  organizationId?: string;
+}
+
+export async function listLeads(
+  params: ListLeadsParams = {},
+): Promise<LeadListResponse> {
+  const qs = new URLSearchParams();
+  if (params.channel && params.channel !== "all") {
+    qs.set("channel", params.channel);
+  }
+  if (params.status) {
+    qs.set("status", params.status);
+  }
+  if (params.q && params.q.trim()) {
+    qs.set("q", params.q.trim());
+  }
+  if (params.organizationId && params.organizationId.trim()) {
+    qs.set("organization_id", params.organizationId.trim());
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJSON<LeadListResponse>(`/api/leads${suffix}`);
+}
+
+export async function getLead(
+  id: string,
+  organizationId?: string,
+): Promise<LeadDetailDTO> {
+  const suffix = organizationId
+    ? `?organization_id=${encodeURIComponent(organizationId)}`
+    : "";
+  return requestJSON<LeadDetailDTO>(
+    `/api/leads/${encodeURIComponent(id)}${suffix}`,
+  );
+}
+
+export async function createLead(
+  payload: CreateLeadPayload,
+): Promise<CreateLeadResult> {
+  return requestJSON<CreateLeadResult>("/api/leads", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateLead(
+  id: string,
+  payload: UpdateLeadPayload,
+): Promise<LeadDetailDTO> {
+  return requestJSON<LeadDetailDTO>(`/api/leads/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function takeLead(id: string): Promise<LeadDetailDTO> {
+  return requestJSON<LeadDetailDTO>(
+    `/api/leads/${encodeURIComponent(id)}/take`,
+    { method: "POST" },
+  );
+}
+
+export async function markLeadDone(
+  id: string,
+  payload?: { note?: string; external_ref?: string; amount_kzt?: number },
+): Promise<LeadDetailDTO> {
+  return requestJSON<LeadDetailDTO>(
+    `/api/leads/${encodeURIComponent(id)}/done`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    },
+  );
+}
+
+export async function markLeadNoCall(
+  id: string,
+  payload?: { note?: string },
+): Promise<LeadDetailDTO> {
+  return requestJSON<LeadDetailDTO>(
+    `/api/leads/${encodeURIComponent(id)}/nocall`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    },
+  );
+}
+
+export async function fetch1CCatalog(): Promise<CatalogResponse> {
+  return requestJSON<CatalogResponse>("/api/1c/catalog");
+}
+
+export async function fetch1CSlots(
+  doctorId: string,
+  date: string,
+): Promise<SlotsResponse> {
+  const qs = new URLSearchParams({ doctor: doctorId, date });
+  return requestJSON<SlotsResponse>(`/api/1c/slots?${qs.toString()}`);
+}
+
+export async function bookLeadIn1C(
+  leadId: string,
+  payload: BookLeadPayload,
+): Promise<BookLeadResult> {
+  return requestJSON<BookLeadResult>(
+    `/api/leads/${encodeURIComponent(leadId)}/book`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function revealContactPII(
+  contactId: string,
+  reason: string,
+  organizationId?: string,
+): Promise<RevealContactResult> {
+  return requestJSON<RevealContactResult>(
+    `/api/contacts/${encodeURIComponent(contactId)}/reveal`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        reason,
+        ...(organizationId ? { organization_id: organizationId } : {}),
+      }),
+    },
+  );
+}
+
+export async function listTasks(): Promise<TaskDTO[]> {
+  const data = await requestJSON<{ items: TaskDTO[] }>("/api/tasks");
+  return data.items ?? [];
+}
+
+/**
+ * Queries dialogs waiting for an operator when the endpoint is available (CRM-7).
+ * Returns 0 gracefully when not yet implemented or unauthorized.
+ */
+export async function fetchNeedOperatorDialogsCount(): Promise<number> {
+  try {
+    const res = await fetch("/api/dialogs?status=need_operator", {
+      credentials: "include",
+    });
+    if (!res.ok) return 0;
+    const data = (await res.json()) as {
+      items?: unknown[];
+      count?: number;
+      need_operator_count?: number;
+    };
+    if (typeof data.need_operator_count === "number") {
+      return data.need_operator_count;
+    }
+    if (typeof data.count === "number") {
+      return data.count;
+    }
+    return Array.isArray(data.items) ? data.items.length : 0;
+  } catch {
+    return 0;
+  }
+}

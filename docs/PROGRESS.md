@@ -2,6 +2,29 @@
 
 > После завершения каждого тикета дописывайте короткую запись сверху: дата, тикет, что сделано и какие файлы затронуты (см. `AGENTS.md`).
 
+## 2026-12-05 — CRM-6 (TOP-10): Фронтенд Shell, навигация с бейджами, Канбан/Список и правый Drawer заявки
+- **Типы, API-клиент, роутинг и форматирование (`frontend/src/types/crm.ts`, `frontend/src/lib/`):**
+  - `types/crm.ts`: TypeScript-контракты под `docs/CONTRACTS.md` (Auth, Leads, LeadDetail, Contacts/Reveal, Tasks, 1C Catalog/Slots/Book, Health), константы этапов `STAGES` (`#2F80ED`, `#C98A00`, `#8E5BD9`, `#23955B`, `#6B7884`, `#C9483B`) и каналов `CHANNELS` (`voice`, `wa`, `ig`) по `.agents/skills/ui-topmd-screen/references/design-tokens.md`.
+  - `lib/api.ts`: типизированный `fetch`-клиент (`credentials: "include"`) ко всем эндпоинтам `/healthz`, `/api/auth/*`, `/api/leads/*`, `/api/1c/*`, `/api/contacts/{id}/reveal`, `/api/tasks` и graceful-проверке диалогов `/api/dialogs?status=need_operator`.
+  - `lib/format.ts`: форматирование сумм в тенге (`84 500 ₸`), пустых значений (`—`), дат/времени в `Asia/Almaty` и ролей пользователей.
+  - `lib/router.ts`: лёгкий SPA-роутер на History API с маршрутами `/login`, `/leads`, `/dialogs`, `/contacts`, `/projects`, `/tasks`, `/analytics`, `/automation`, `/documents`, `/kb`.
+- **App Shell, авторизация и заглушки разделов:**
+  - `components/auth/LoginPage.tsx`: экран `/login` с авторизацией через `POST /api/auth/login` и быстрым заполнением демо-аккаунтов в режиме `CRM_SOURCE=fixtures`.
+  - `components/layout/AppShell.tsx`: левый сайдбар `#0E2A3E` (9 пунктов: 6 разделов v1 + 3 раздела v2), живые красные бейджи (`#D93636`) для новых заявок, просроченных задач и диалогов «Нужен оператор»; хедер с глобальным поиском (`пациент, телефон, врач, заявка`), плашкой `Демо-данные` (`health.source === 'fixtures'`), колокольчиком уведомлений, профилем/ролью пользователя и выходом.
+  - `components/sections/PlaceholderSection.tsx`: экраны «Следующий этап» для разделов v2 (`Автоматизация`, `Документы`, `База знаний`) со списками функций прототипа `112.html`, а также аккуратные заглушки для разделов v1 из следующих тикетов (`CRM-7`/`CRM-8`).
+  - Обновлены `App.tsx`, `index.css` и UI-примитивы `components/ui/{button,badge,input,dialog}.tsx`.
+- **Экран «Заявки» и правый Drawer (`frontend/src/components/leads/`):**
+  - `LeadsPage.tsx`: переключатель `Канбан` / `Список`, чипсы фильтра по каналам (`Все`, `Голос`, `WhatsApp`, `Instagram`), живой счётчик заявок и сумма «в работе» в тенге, кнопка `+ Заявка`, read-only режим `PII Masking` для `topmd_support` и RBAC-уведомление для `topmd_team`.
+  - `LeadsKanban.tsx`: 6 колонок канбана с цветными верхними полосками, счётчиками, суммами по этапам и HTML5 drag-and-drop сменой этапа (`PATCH /api/leads/{id}`).
+  - `LeadsTable.tsx`: табличный вид `Список` с открытием карточки по клику.
+  - `CreateLeadModal.tsx`: модалка создания новой заявки (`POST /api/leads`) с обработкой автосклейки повторов за 1 час (`deduplicated: true`).
+  - `LeadDrawer.tsx`: правый Drawer шириной `600px` с кнопками переключения 6 этапов, редактируемыми полями карточки, блоком `Итог разговора (ИИ-сводка)`, быстрыми действиями (`Взять в работу`, `Записан`, `Не дозвонились`), встроенной панелью записи в 1С (врач/дата/слоты из `CRM-5` с обработкой `409`/`503`/`504`), раскрытием PII с обязательной причиной (`POST /api/contacts/{id}/reveal`) для `topmd_support` и лентой `История` (`timeline`).
+- **Тесты и проверка (`App.test.tsx`, `components/leads/LeadsPage.test.tsx`):**
+  - Добавлены 5 комплексных Vitest + Testing Library тестов: редирект на `/login`, вход/выход, 9 пунктов навигации и живые красные бейджи, заглушки v2, переключение `Канбан`/`Список`, фильтр `WhatsApp`, открытие `L-1041` и «Взять в работу» с пересчётом сумм и таймлайна, drag-and-drop между колонками, запись в 1С, раскрытие PII для `topmd_support` и склейка дублей при создании заявки.
+  - Живое браузерное QA (headless Chrome CDP против Go-сервера `CRM_SOURCE=fixtures` + `frontend/dist` + `topmd-crm-postgres` + `topmd-crm-valkey`, 29/29 проверок, `0` console/page errors): редирект на `/login`, ошибка при неверном пароле, вход `operator@rakhat.kz`, сайдбар `#0E2A3E` с 9 пунктами и красными бейджами (`Заявки: 3`, `Задачи: 2`, `#D93636`), заглушка v2 (`Автоматизация`), `Канбан`/`Список`, фильтр `WhatsApp`, глобальный поиск `L-1041`, правый Drawer `600px`, `L-1041` → «Взять в работу» (переезд в `В работе`, пересчёт сумм `37 500 ₸ → 22 500 ₸` и `32 000 ₸ → 47 000 ₸`, рост `timeline` `2 → 3`), создание `L-1042` + запись в 1С, склейка дубля за 1 час (`L-1043`), drag-and-drop с сохранением после `F5`, изоляция `operator@ndda.kz`, PII Masking + раскрытие с причиной у `support@topmd.kz` (`pii.reveal_phone`), RBAC у `team@topmd.kz`.
+  - `cd frontend && npm run build` — собрано (`dist/`, 101.17 kB gzip).
+  - `make check` — `0` ошибок (`sqlc generate && sqlc diff`, `check-tenancy.sh`, `check-no-raw-sql.sh`, `go test -race ./...`, `tsc --noEmit`, `vitest run`).
+
 ## 2026-12-05 — CRM-5 (TOP-9): Адаптер `topmd-middlelayer` (запись/отмена в 1С с `idempotencyKey` и режим `fixtures`)
 - **Адаптер 1С (`backend/internal/adapters/middlelayer/`):**
   - `client.go`: Go-интерфейс `MiddlelayerClient` (`GetCatalog`, `GetAvailability`, `GetSlots`, `Book`, `Cancel`, `GetAppointments`), модели DTO, таймзона `Asia/Almaty` (`+05:00`), детерминированный `BuildIdempotencyKey` (привязан к `lead_id` + слоту), маркеры комментария (`Booked via TopMDHealth`, `Запись через CRM`) и типизированные ошибки (`ErrValidation`, `ErrBookingRejected`, `ErrWarming`, `ErrUpstreamUnavailable`, `ErrBookTimeoutUncertain`, `ErrUnauthorizedUpstream`).

@@ -1,0 +1,394 @@
+import {
+  AlertCircle,
+  Columns3,
+  List,
+  Plus,
+  RefreshCw,
+  Shield,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CreateLeadModal } from "@/components/leads/CreateLeadModal";
+import { LeadDrawer } from "@/components/leads/LeadDrawer";
+import { LeadsKanban } from "@/components/leads/LeadsKanban";
+import { LeadsTable } from "@/components/leads/LeadsTable";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ApiError, listLeads, updateLead } from "@/lib/api";
+import { formatKZT } from "@/lib/format";
+import { cn } from "@/lib/utils";
+import {
+  CHANNEL_FILTERS,
+  CHANNELS,
+  type ChannelFilter,
+  type CreateLeadResult,
+  type LeadAggregates,
+  type LeadDTO,
+  type LeadDetailDTO,
+  type LeadStageId,
+  type UserProfile,
+} from "@/types/crm";
+
+type ViewMode = "kanban" | "list";
+
+interface LeadsPageProps {
+  user: UserProfile;
+  searchQuery: string;
+  onBadgesSync: (newLeadsCount: number) => void;
+}
+
+export function LeadsPage({
+  user,
+  searchQuery,
+  onBadgesSync,
+}: LeadsPageProps) {
+  const [viewMode, setViewMode] = useState<ViewMode>("kanban");
+  const [channelFilter, setChannelFilter] = useState<ChannelFilter>("all");
+  const [supportOrgFilter, setSupportOrgFilter] = useState<string>("");
+  const [leads, setLeads] = useState<LeadDTO[]>([]);
+  const [aggregates, setAggregates] = useState<LeadAggregates | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [banner, setBanner] = useState<string | null>(null);
+  const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [movingLeadId, setMovingLeadId] = useState<string | null>(null);
+
+  const canViewLeads = user.role !== "topmd_team";
+  const canEdit =
+    user.role === "clinic_operator" || user.role === "clinic_admin";
+  const isSupport = user.role === "topmd_support";
+
+  const [debouncedQuery, setDebouncedQuery] = useState(searchQuery);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQuery(searchQuery), 180);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  const requestSeq = useRef(0);
+
+  const fetchLeadsList = useCallback(async () => {
+    if (!canViewLeads) {
+      setLoading(false);
+      return;
+    }
+
+    const seq = ++requestSeq.current;
+    setLoading(true);
+    setError(null);
+
+    try {
+      const data = await listLeads({
+        channel: channelFilter,
+        q: debouncedQuery,
+        organizationId: isSupport ? supportOrgFilter : undefined,
+      });
+      if (seq !== requestSeq.current) return;
+      setLeads(data.items ?? []);
+      setAggregates(data.aggregates);
+
+      // Update global sidebar badge for new leads when unfiltered
+      if (channelFilter === "all" && !debouncedQuery.trim()) {
+        onBadgesSync(data.aggregates?.by_status?.new?.count ?? 0);
+      }
+    } catch (err) {
+      if (seq !== requestSeq.current) return;
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Не удалось загрузить список заявок",
+      );
+    } finally {
+      if (seq === requestSeq.current) {
+        setLoading(false);
+      }
+    }
+  }, [
+    canViewLeads,
+    channelFilter,
+    debouncedQuery,
+    isSupport,
+    supportOrgFilter,
+    onBadgesSync,
+  ]);
+
+  useEffect(() => {
+    void fetchLeadsList();
+  }, [fetchLeadsList]);
+
+  const handleMoveLead = async (leadId: string, targetStage: LeadStageId) => {
+    if (!canEdit) return;
+    setMovingLeadId(leadId);
+    setError(null);
+    setBanner(null);
+
+    try {
+      await updateLead(leadId, { status: targetStage });
+      await fetchLeadsList();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Не удалось переместить заявку на другой этап",
+      );
+    } finally {
+      setMovingLeadId(null);
+    }
+  };
+
+  const handleLeadUpdated = (_updated: LeadDetailDTO) => {
+    void fetchLeadsList();
+  };
+
+  const handleLeadCreated = (result: CreateLeadResult) => {
+    setCreateModalOpen(false);
+    setBanner(
+      result.deduplicated
+        ? `Повторное обращение за 1 час склеено с активной заявкой ${result.code}`
+        : `Создана заявка ${result.code}`,
+    );
+    setSelectedLeadId(result.id);
+    void fetchLeadsList();
+  };
+
+  if (!canViewLeads) {
+    return (
+      <div className="flex-1 overflow-y-auto p-6">
+        <Card className="mx-auto max-w-2xl">
+          <CardHeader>
+            <CardTitle>Раздел «Заявки» недоступен для роли Команда TopMD</CardTitle>
+          </CardHeader>
+          <CardContent className="text-sm text-[#33414E]">
+            По требованиям безопасности и изоляции персональных данных пациентов
+            роль <code>topmd_team</code> работает с проектами внедрения,
+            внутренними задачами (<code>scope = internal</code>) и сводной
+            аналитикой.
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  const totalCount = aggregates?.total_count ?? leads.length;
+  const inWorkCount = aggregates?.in_work_count ?? 0;
+  const inWorkAmount = aggregates?.in_work_amount_kzt ?? 0;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {/* Page Toolbar */}
+      <div className="shrink-0 space-y-3 px-5 pt-4 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <h1 className="text-lg font-semibold text-[#1B2733]">Заявки</h1>
+
+            {/* View Switcher */}
+            <div
+              role="group"
+              aria-label="Переключатель вида заявок"
+              className="inline-flex rounded-md border border-[#DCE3EA] bg-white p-0.5"
+            >
+              <button
+                type="button"
+                onClick={() => setViewMode("kanban")}
+                aria-pressed={viewMode === "kanban"}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                  viewMode === "kanban"
+                    ? "bg-[#1769C2] text-white"
+                    : "text-[#5A6876] hover:text-[#1B2733]",
+                )}
+              >
+                <Columns3 className="h-3.5 w-3.5" />
+                Канбан
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("list")}
+                aria-pressed={viewMode === "list"}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                  viewMode === "list"
+                    ? "bg-[#1769C2] text-white"
+                    : "text-[#5A6876] hover:text-[#1B2733]",
+                )}
+              >
+                <List className="h-3.5 w-3.5" />
+                Список
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {isSupport && (
+              <select
+                aria-label="Клиника для просмотра"
+                value={supportOrgFilter}
+                onChange={(e) => setSupportOrgFilter(e.target.value)}
+                className="h-8 rounded-md border border-[#DCE3EA] bg-white px-2.5 text-xs text-[#1B2733] focus:border-[#1769C2] focus:outline-none"
+              >
+                <option value="">Все доступные клиники</option>
+                <option value="rakhat">Клиника «Рахат»</option>
+              </select>
+            )}
+
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void fetchLeadsList()}
+              disabled={loading}
+              aria-label="Обновить заявки"
+            >
+              <RefreshCw
+                className={cn("h-3.5 w-3.5", loading && "animate-spin")}
+              />
+              Обновить
+            </Button>
+
+            {canEdit && (
+              <Button size="sm" onClick={() => setCreateModalOpen(true)}>
+                <Plus className="h-3.5 w-3.5" />
+                Заявка
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {/* Filter Chips & Aggregates Row */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div
+            role="group"
+            aria-label="Фильтр по каналам"
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            {CHANNEL_FILTERS.map((item) => {
+              const active = channelFilter === item.id;
+              const ch = item.id !== "all" ? CHANNELS[item.id] : null;
+
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setChannelFilter(item.id)}
+                  style={
+                    active && ch
+                      ? {
+                          backgroundColor: ch.bg,
+                          color: ch.fg,
+                          borderColor: ch.fg,
+                        }
+                      : undefined
+                  }
+                  className={cn(
+                    "rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer",
+                    active && !ch
+                      ? "border-[#1769C2] bg-[#1769C2] text-white"
+                      : !active
+                        ? "border-[#DCE3EA] bg-white text-[#33414E] hover:bg-[#F8FAFC]"
+                        : "",
+                  )}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            data-testid="leads-summary"
+            className="flex flex-wrap items-center gap-3 text-xs text-[#5A6876]"
+          >
+            <span>
+              Заявок:{" "}
+              <strong className="font-semibold text-[#1B2733]">
+                {totalCount}
+              </strong>
+            </span>
+            <span className="text-[#DCE3EA]">|</span>
+            <span>
+              В работе ({inWorkCount}):{" "}
+              <strong
+                data-testid="leads-in-work-amount"
+                className="font-semibold text-[#1B2733]"
+              >
+                {formatKZT(inWorkAmount)}
+              </strong>
+            </span>
+          </div>
+        </div>
+
+        {isSupport && (
+          <div className="flex items-center gap-2 rounded-md border border-[#DCE3EA] bg-white px-3 py-1.5 text-xs text-[#33414E]">
+            <Shield className="h-3.5 w-3.5 text-[#1769C2]" />
+            <span>
+              Режим поддержки TopMD: только чтение, персональные данные
+              маскируются. Раскрытие номера доступно внутри карточки с указанием
+              причины.
+            </span>
+          </div>
+        )}
+
+        {banner && (
+          <div className="flex items-center justify-between rounded-md border border-[#B7E4C7] bg-[#E2F4EA] px-3 py-2 text-xs font-medium text-[#156B3B]">
+            <span>{banner}</span>
+            <button
+              type="button"
+              onClick={() => setBanner(null)}
+              className="ml-3 text-[#156B3B]/80 hover:text-[#156B3B] cursor-pointer"
+            >
+              Скрыть
+            </button>
+          </div>
+        )}
+
+        {error && (
+          <div
+            role="alert"
+            className="flex items-center gap-2 rounded-md border border-[#F8C6C6] bg-[#FDE8E8] px-3 py-2 text-xs text-[#B42323]"
+          >
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Main Content */}
+      {loading && leads.length === 0 ? (
+        <div className="flex flex-1 items-center justify-center text-sm text-[#5A6876]">
+          Загружаем заявки...
+        </div>
+      ) : viewMode === "kanban" ? (
+        <LeadsKanban
+          leads={leads}
+          aggregates={aggregates}
+          selectedLeadId={selectedLeadId}
+          canEdit={canEdit}
+          movingLeadId={movingLeadId}
+          onSelectLead={setSelectedLeadId}
+          onMoveLead={(leadId, stage) => void handleMoveLead(leadId, stage)}
+        />
+      ) : (
+        <LeadsTable
+          leads={leads}
+          selectedLeadId={selectedLeadId}
+          onSelectLead={setSelectedLeadId}
+        />
+      )}
+
+      {/* Create Lead Modal */}
+      <CreateLeadModal
+        open={createModalOpen}
+        onClose={() => setCreateModalOpen(false)}
+        onCreated={handleLeadCreated}
+      />
+
+      {/* Right Lead Drawer (600px) */}
+      <LeadDrawer
+        leadId={selectedLeadId}
+        organizationId={isSupport ? supportOrgFilter || undefined : undefined}
+        user={user}
+        onClose={() => setSelectedLeadId(null)}
+        onLeadUpdated={handleLeadUpdated}
+      />
+    </div>
+  );
+}

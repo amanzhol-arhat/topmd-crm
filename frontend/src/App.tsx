@@ -1,154 +1,191 @@
-import { Activity, Database, RefreshCw, Server } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { LoginPage } from "@/components/auth/LoginPage";
+import { AppShell } from "@/components/layout/AppShell";
+import { LeadsPage } from "@/components/leads/LeadsPage";
+import { PlaceholderSection } from "@/components/sections/PlaceholderSection";
+import {
+  fetchHealth,
+  fetchMe,
+  fetchNeedOperatorDialogsCount,
+  listLeads,
+  listTasks,
+  logout,
+} from "@/lib/api";
+import { useAppRouter } from "@/lib/router";
+import type {
+  HealthReport,
+  NavBadges,
+  NavSectionId,
+  UserProfile,
+} from "@/types/crm";
 
-interface DependencyStatus {
-  status: string;
-  error?: string;
-}
-
-interface HealthReport {
-  status: string;
-  source: string;
-  timestamp: string;
-  dependencies: Record<string, DependencyStatus>;
-}
-
-const NAV_ITEMS = [
-  "Заявки",
-  "Диалоги",
-  "Контакты",
-  "Проекты",
-  "Задачи",
-  "Аналитика",
-];
+const EMPTY_BADGES: NavBadges = {
+  newLeads: 0,
+  needOperatorDialogs: 0,
+  overdueTasks: 0,
+};
 
 export function App() {
+  const { isLogin, section, navigate } = useAppRouter();
   const [health, setHealth] = useState<HealthReport | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [badges, setBadges] = useState<NavBadges>(EMPTY_BADGES);
+  const [searchQuery, setSearchQuery] = useState("");
 
-  const loadHealth = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch("/healthz");
-      const data = (await res.json()) as HealthReport;
-      setHealth(data);
-    } catch {
-      setError("Backend недоступен (ожидается http://localhost:8080/healthz)");
-      setHealth(null);
-    } finally {
-      setLoading(false);
-    }
+  const isDemoSource = health?.source === "fixtures";
+
+  useEffect(() => {
+    let active = true;
+
+    const bootstrap = async () => {
+      const [healthResult, meResult] = await Promise.allSettled([
+        fetchHealth(),
+        fetchMe(),
+      ]);
+
+      if (!active) return;
+
+      if (healthResult.status === "fulfilled") {
+        setHealth(healthResult.value);
+      }
+
+      if (meResult.status === "fulfilled") {
+        const currentUser = meResult.value;
+        setUser(currentUser);
+        if (window.location.pathname === "/login" || window.location.pathname === "/") {
+          navigate(currentUser.role === "topmd_team" ? "/tasks" : "/leads", {
+            replace: true,
+          });
+        }
+      } else {
+        setUser(null);
+        if (window.location.pathname !== "/login") {
+          navigate("/login", { replace: true });
+        }
+      }
+
+      setAuthLoading(false);
+    };
+
+    void bootstrap();
+    return () => {
+      active = false;
+    };
+  }, [navigate]);
+
+  const loadBadges = useCallback(async (currentUser: UserProfile) => {
+    const nowMs = Date.now();
+
+    const [leadsRes, tasksRes, dialogsCount] = await Promise.allSettled([
+      currentUser.role !== "topmd_team" ? listLeads() : Promise.resolve(null),
+      currentUser.role !== "topmd_support" ? listTasks() : Promise.resolve([]),
+      fetchNeedOperatorDialogsCount(),
+    ]);
+
+    const newLeads =
+      leadsRes.status === "fulfilled" && leadsRes.value
+        ? (leadsRes.value.aggregates?.by_status?.new?.count ?? 0)
+        : 0;
+
+    const overdueTasks =
+      tasksRes.status === "fulfilled"
+        ? tasksRes.value.filter(
+            (t) =>
+              !t.is_done &&
+              Boolean(t.due_at) &&
+              new Date(t.due_at as string).getTime() < nowMs,
+          ).length
+        : 0;
+
+    const needOperatorDialogs =
+      dialogsCount.status === "fulfilled" ? dialogsCount.value : 0;
+
+    setBadges({ newLeads, overdueTasks, needOperatorDialogs });
   }, []);
 
   useEffect(() => {
-    void loadHealth();
-  }, [loadHealth]);
+    if (!user) {
+      setBadges(EMPTY_BADGES);
+      return;
+    }
+    void loadBadges(user);
+  }, [user, loadBadges]);
 
-  const pgStatus = health?.dependencies?.postgres?.status ?? "unknown";
-  const vkStatus = health?.dependencies?.valkey?.status ?? "unknown";
+  const handleLoginSuccess = (loggedInUser: UserProfile) => {
+    setUser(loggedInUser);
+    setSearchQuery("");
+    navigate(loggedInUser.role === "topmd_team" ? "/tasks" : "/leads", {
+      replace: true,
+    });
+  };
+
+  const handleLogout = async () => {
+    try {
+      await logout();
+    } catch {
+      // Clear local session state even if logout request fails.
+    } finally {
+      setUser(null);
+      setBadges(EMPTY_BADGES);
+      setSearchQuery("");
+      navigate("/login", { replace: true });
+    }
+  };
+
+  const handleSelectSection = (nextSection: NavSectionId) => {
+    navigate(`/${nextSection}`);
+  };
+
+  const handleNewLeadsSync = useCallback((newLeadsCount: number) => {
+    setBadges((prev) =>
+      prev.newLeads === newLeadsCount
+        ? prev
+        : { ...prev, newLeads: newLeadsCount },
+    );
+  }, []);
+
+  if (authLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#EEF2F6] text-sm text-[#5A6876]">
+        <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#1769C2]" />
+        Загружаем TopMD CRM...
+      </div>
+    );
+  }
+
+  if (!user || isLogin) {
+    return (
+      <LoginPage isDemoSource={isDemoSource} onSuccess={handleLoginSuccess} />
+    );
+  }
 
   return (
-    <div className="flex min-h-screen bg-[#EEF2F6] text-[#1B2733]">
-      <aside className="flex w-56 flex-col bg-[#0E2A3E] text-[#C9D6E2]">
-        <div className="border-b border-white/10 px-4 py-4">
-          <div className="text-base font-semibold text-white">TopMD CRM</div>
-          <div className="text-xs text-[#C9D6E2]/80">Foundation v1</div>
-        </div>
-        <nav className="flex-1 space-y-1 p-2">
-          {NAV_ITEMS.map((label, idx) => (
-            <div
-              key={label}
-              className={
-                idx === 0
-                  ? "rounded-md bg-[#1B4361] px-3 py-2 text-sm font-medium text-white"
-                  : "rounded-md px-3 py-2 text-sm text-[#C9D6E2]/80"
-              }
-            >
-              {label}
-            </div>
-          ))}
-        </nav>
-      </aside>
-
-      <div className="flex flex-1 flex-col">
-        <header className="flex items-center justify-between border-b border-[#DCE3EA] bg-white px-6 py-3">
-          <div className="flex items-center gap-3">
-            <h1 className="text-lg font-semibold text-[#1B2733]">
-              Статус окружения
-            </h1>
-            {health?.source === "fixtures" && (
-              <Badge variant="warning">Демо-данные</Badge>
-            )}
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void loadHealth()}
-            disabled={loading}
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            Обновить
-          </Button>
-        </header>
-
-        <main className="p-6">
-          <Card className="max-w-xl">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Activity className="h-4 w-4 text-[#1769C2]" />
-                Healthcheck (`GET /healthz`)
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {error ? (
-                <div className="rounded-md bg-[#FDE8E8] p-3 text-sm text-[#B42323]">
-                  {error}
-                </div>
-              ) : (
-                <>
-                  <div className="flex items-center justify-between border-b border-[#E6EBF0] pb-2">
-                    <span className="flex items-center gap-2 text-sm text-[#33414E]">
-                      <Server className="h-4 w-4 text-[#5A6876]" />
-                      API статус
-                    </span>
-                    <Badge
-                      variant={health?.status === "ok" ? "success" : "danger"}
-                    >
-                      {loading ? "Проверка..." : (health?.status ?? "—")}
-                    </Badge>
-                  </div>
-
-                  <div className="flex items-center justify-between border-b border-[#E6EBF0] pb-2">
-                    <span className="flex items-center gap-2 text-sm text-[#33414E]">
-                      <Database className="h-4 w-4 text-[#5A6876]" />
-                      PostgreSQL 16
-                    </span>
-                    <Badge variant={pgStatus === "ok" ? "success" : "danger"}>
-                      {loading ? "..." : pgStatus}
-                    </Badge>
-                  </div>
-
-                  <div className="flex items-center justify-between">
-                    <span className="flex items-center gap-2 text-sm text-[#33414E]">
-                      <Database className="h-4 w-4 text-[#5A6876]" />
-                      Valkey 8
-                    </span>
-                    <Badge variant={vkStatus === "ok" ? "success" : "danger"}>
-                      {loading ? "..." : vkStatus}
-                    </Badge>
-                  </div>
-                </>
-              )}
-            </CardContent>
-          </Card>
-        </main>
-      </div>
-    </div>
+    <AppShell
+      user={user}
+      activeSection={section}
+      onSelectSection={handleSelectSection}
+      badges={badges}
+      searchQuery={searchQuery}
+      onSearchChange={setSearchQuery}
+      isDemoSource={isDemoSource}
+      onLogout={() => void handleLogout()}
+    >
+      {section === "leads" ? (
+        <LeadsPage
+          user={user}
+          searchQuery={searchQuery}
+          onBadgesSync={handleNewLeadsSync}
+        />
+      ) : (
+        <PlaceholderSection
+          section={section}
+          canViewLeads={user.role !== "topmd_team"}
+          onBackToLeads={() => handleSelectSection("leads")}
+        />
+      )}
+    </AppShell>
   );
 }
 

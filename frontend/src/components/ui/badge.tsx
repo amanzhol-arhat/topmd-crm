@@ -11,6 +11,8 @@ const badgeVariants = cva(
         success: "bg-[#E2F4EA] text-[#156B3B]",
         warning: "bg-[#FEF3C7] text-[#92400E]",
         danger: "bg-[#FDE8E8] text-[#B42323]",
+        neutral: "bg-[#EEF2F6] text-[#5A6876]",
+        instagram: "bg-[#FBE8F2] text-[#9C2264]",
       },
     },
     defaultVariants: {
