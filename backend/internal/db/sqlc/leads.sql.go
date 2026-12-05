@@ -132,6 +132,45 @@ func (q *Queries) DeleteLead(ctx context.Context, arg DeleteLeadParams) error {
 	return err
 }
 
+const findLatestLeadByContact = `-- name: FindLatestLeadByContact :one
+SELECT id, code, organization_id, project_id, contact_id, channel, lead_type, status,
+       need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
+FROM leads
+WHERE organization_id = $1
+  AND contact_id = $2
+ORDER BY (CASE WHEN status IN ('new', 'work', 'cb') THEN 0 ELSE 1 END) ASC, created_at DESC
+LIMIT 1
+`
+
+type FindLatestLeadByContactParams struct {
+	OrganizationID string      `json:"organization_id"`
+	ContactID      pgtype.UUID `json:"contact_id"`
+}
+
+func (q *Queries) FindLatestLeadByContact(ctx context.Context, arg FindLatestLeadByContactParams) (Lead, error) {
+	row := q.db.QueryRow(ctx, findLatestLeadByContact, arg.OrganizationID, arg.ContactID)
+	var i Lead
+	err := row.Scan(
+		&i.ID,
+		&i.Code,
+		&i.OrganizationID,
+		&i.ProjectID,
+		&i.ContactID,
+		&i.Channel,
+		&i.LeadType,
+		&i.Status,
+		&i.Need,
+		&i.AiSummary,
+		&i.AmountKzt,
+		&i.AssigneeID,
+		&i.AssigneeLabel,
+		&i.ExternalRef,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const findRecentActiveLeadByContact = `-- name: FindRecentActiveLeadByContact :one
 SELECT id, code, organization_id, project_id, contact_id, channel, lead_type, status,
        need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at

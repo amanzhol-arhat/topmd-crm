@@ -15,14 +15,18 @@ import (
 
 // RouterOptions configures the HTTP router.
 type RouterOptions struct {
-	Health       *service.HealthService
-	Auth         *service.AuthService
-	Contacts     *service.ContactService
-	Tasks        *service.TaskService
-	Leads        *service.LeadService
-	Booking      *service.BookingService
-	CookieSecure bool
-	StaticDir    string
+	Health        *service.HealthService
+	Auth          *service.AuthService
+	Contacts      *service.ContactService
+	Tasks         *service.TaskService
+	Leads         *service.LeadService
+	Booking       *service.BookingService
+	Webhooks      *service.WebhookService
+	Realtime      *service.RealtimeService
+	WebhookSecret string
+	Source        string
+	CookieSecure  bool
+	StaticDir     string
 }
 
 // NewRouter creates the chi HTTP router for TopMD CRM.
@@ -32,73 +36,99 @@ func NewRouter(opts RouterOptions) http.Handler {
 	r.Use(middleware.RealIP)
 	r.Use(PIISafeRequestLogger)
 	r.Use(middleware.Recoverer)
-	r.Use(middleware.Timeout(30 * time.Second))
 
 	hh := &healthHandler{svc: opts.Health}
-	r.Get("/healthz", hh.ServeHTTP)
-	r.Get("/api/health", hh.ServeHTTP)
-
 	ah := &authHandler{svc: opts.Auth, cookieSecure: opts.CookieSecure}
 	ch := &contactHandler{svc: opts.Contacts}
 	th := &taskHandler{svc: opts.Tasks}
 	lh := &leadHandler{svc: opts.Leads}
 	bh := &bookingHandler{svc: opts.Booking}
+	wh := &webhookHandler{svc: opts.Webhooks, source: opts.Source}
+	rh := &realtimeHandler{svc: opts.Realtime}
 
-	r.Route("/api", func(api chi.Router) {
-		api.Post("/auth/login", ah.Login)
-		api.Post("/auth/logout", ah.Logout)
+	// Long-lived SSE stream mounted without the 30s request timeout middleware.
+	r.Group(func(sse chi.Router) {
+		sse.Use(AuthMiddleware(opts.Auth))
+		sse.With(RequireRoles(
+			service.RoleClinicOperator,
+			service.RoleClinicAdmin,
+			service.RoleTopMDSupport,
+		)).Get("/api/events/stream", rh.Stream)
+	})
 
-		api.Group(func(authed chi.Router) {
-			authed.Use(AuthMiddleware(opts.Auth))
+	// Standard request/response routes guarded by a 30s timeout.
+	r.Group(func(std chi.Router) {
+		std.Use(middleware.Timeout(30 * time.Second))
 
-			authed.Get("/auth/me", ah.Me)
+		std.Get("/healthz", hh.ServeHTTP)
+		std.Get("/api/health", hh.ServeHTTP)
 
-			authed.With(RequireRoles(
-				service.RoleClinicOperator,
-				service.RoleClinicAdmin,
-				service.RoleTopMDSupport,
-			)).Group(func(cr chi.Router) {
-				cr.Get("/contacts", ch.List)
-				cr.Get("/contacts/{id}", ch.Get)
+		std.Route("/api", func(api chi.Router) {
+			api.Post("/auth/login", ah.Login)
+			api.Post("/auth/logout", ah.Logout)
+
+			api.With(RequireWebhookSecret(opts.WebhookSecret)).Route("/webhooks", func(wr chi.Router) {
+				wr.Post("/omnichannel", wh.Omnichannel)
+				wr.Post("/voice", wh.Voice)
+				wr.Post("/binotel", wh.Binotel)
 			})
 
-			authed.With(RequireRoles(service.RoleTopMDSupport)).
-				Post("/contacts/{id}/reveal", ch.Reveal)
+			if opts.Source == "fixtures" {
+				api.Post("/dev/simulate-webhook", wh.Simulate)
+			}
 
-			authed.With(RequireRoles(
-				service.RoleClinicOperator,
-				service.RoleClinicAdmin,
-				service.RoleTopMDTeam,
-			)).Group(func(tr chi.Router) {
-				tr.Get("/tasks", th.List)
-				tr.Get("/tasks/{id}", th.Get)
-			})
+			api.Group(func(authed chi.Router) {
+				authed.Use(AuthMiddleware(opts.Auth))
 
-			authed.With(RequireRoles(service.RoleClinicAdmin)).
-				Get("/audit-logs", ch.ListAuditLogs)
+				authed.Get("/auth/me", ah.Me)
 
-			authed.With(RequireRoles(
-				service.RoleClinicOperator,
-				service.RoleClinicAdmin,
-				service.RoleTopMDSupport,
-			)).Group(func(lr chi.Router) {
-				lr.Get("/leads", lh.List)
-				lr.Get("/leads/{id}", lh.Get)
-			})
+				authed.With(RequireRoles(
+					service.RoleClinicOperator,
+					service.RoleClinicAdmin,
+					service.RoleTopMDSupport,
+				)).Group(func(cr chi.Router) {
+					cr.Get("/contacts", ch.List)
+					cr.Get("/contacts/{id}", ch.Get)
+				})
 
-			authed.With(RequireRoles(
-				service.RoleClinicOperator,
-				service.RoleClinicAdmin,
-			)).Group(func(lr chi.Router) {
-				lr.Post("/leads", lh.Create)
-				lr.Patch("/leads/{id}", lh.Update)
-				lr.Post("/leads/{id}/take", lh.Take)
-				lr.Post("/leads/{id}/done", lh.Done)
-				lr.Post("/leads/{id}/nocall", lh.NoCall)
-				lr.Post("/leads/{id}/book", bh.BookLead)
+				authed.With(RequireRoles(service.RoleTopMDSupport)).
+					Post("/contacts/{id}/reveal", ch.Reveal)
 
-				lr.Get("/1c/catalog", bh.Catalog)
-				lr.Get("/1c/slots", bh.Slots)
+				authed.With(RequireRoles(
+					service.RoleClinicOperator,
+					service.RoleClinicAdmin,
+					service.RoleTopMDTeam,
+				)).Group(func(tr chi.Router) {
+					tr.Get("/tasks", th.List)
+					tr.Get("/tasks/{id}", th.Get)
+				})
+
+				authed.With(RequireRoles(service.RoleClinicAdmin)).
+					Get("/audit-logs", ch.ListAuditLogs)
+
+				authed.With(RequireRoles(
+					service.RoleClinicOperator,
+					service.RoleClinicAdmin,
+					service.RoleTopMDSupport,
+				)).Group(func(lr chi.Router) {
+					lr.Get("/leads", lh.List)
+					lr.Get("/leads/{id}", lh.Get)
+				})
+
+				authed.With(RequireRoles(
+					service.RoleClinicOperator,
+					service.RoleClinicAdmin,
+				)).Group(func(lr chi.Router) {
+					lr.Post("/leads", lh.Create)
+					lr.Patch("/leads/{id}", lh.Update)
+					lr.Post("/leads/{id}/take", lh.Take)
+					lr.Post("/leads/{id}/done", lh.Done)
+					lr.Post("/leads/{id}/nocall", lh.NoCall)
+					lr.Post("/leads/{id}/book", bh.BookLead)
+
+					lr.Get("/1c/catalog", bh.Catalog)
+					lr.Get("/1c/slots", bh.Slots)
+				})
 			})
 		})
 	})

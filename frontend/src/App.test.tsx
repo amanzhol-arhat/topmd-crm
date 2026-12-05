@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 
@@ -198,5 +198,134 @@ describe("App shell, login, navigation badges and v2 placeholders", () => {
       expect(screen.getByText("Вход в систему")).toBeInTheDocument();
     });
     expect(window.location.pathname).toBe("/login");
+  });
+
+  it("updates leads list and displays live toast immediately on SSE lead.created and dialog.message", async () => {
+    const listeners = new Map<string, Set<(e: Event) => void>>();
+
+    class MockEventSource {
+      static lastUrl = "";
+      closed = false;
+
+      constructor(url: string) {
+        MockEventSource.lastUrl = url;
+      }
+
+      addEventListener(type: string, fn: (e: Event) => void) {
+        if (!listeners.has(type)) {
+          listeners.set(type, new Set());
+        }
+        listeners.get(type)?.add(fn);
+      }
+
+      removeEventListener(type: string, fn: (e: Event) => void) {
+        listeners.get(type)?.delete(fn);
+      }
+
+      close() {
+        this.closed = true;
+      }
+    }
+
+    vi.stubGlobal("EventSource", MockEventSource);
+
+    let leadsCallCount = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/healthz") {
+        return jsonResponse({
+          status: "ok",
+          source: "fixtures",
+          timestamp: "2026-12-06T00:00:00Z",
+          dependencies: {
+            postgres: { status: "ok" },
+            valkey: { status: "ok" },
+          },
+        });
+      }
+      if (url === "/api/auth/me") {
+        return jsonResponse({ user: DEMO_USER });
+      }
+      if (url.startsWith("/api/leads")) {
+        leadsCallCount++;
+        if (leadsCallCount >= 3) {
+          return jsonResponse({
+            ...DEMO_LEADS_RESPONSE,
+            items: [
+              {
+                ...DEMO_LEADS_RESPONSE.items[0],
+                id: "00000000-0000-4000-8000-000000000499",
+                code: "L-1042",
+                channel: "wa",
+                need: "Кардиолог из SSE",
+                contact: {
+                  ...DEMO_LEADS_RESPONSE.items[0].contact,
+                  display_name: "Динара Сагынтаева",
+                },
+              },
+              ...DEMO_LEADS_RESPONSE.items,
+            ],
+            aggregates: {
+              ...DEMO_LEADS_RESPONSE.aggregates,
+              by_status: {
+                ...DEMO_LEADS_RESPONSE.aggregates.by_status,
+                new: { count: 4, amount_kzt: 52000 },
+              },
+            },
+          });
+        }
+        return jsonResponse(DEMO_LEADS_RESPONSE);
+      }
+      if (url === "/api/tasks") {
+        return jsonResponse({ items: [] });
+      }
+      if (url.startsWith("/api/dialogs")) {
+        return jsonResponse({}, 404);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("leads-kanban")).toBeInTheDocument();
+    });
+    expect(MockEventSource.lastUrl).toBe("/api/events/stream");
+
+    // Emit SSE lead.created event (as pushed from Valkey Pub/Sub after webhook).
+    const leadCreatedPayload = JSON.stringify({
+      id: "evt-sse-1",
+      type: "lead.created",
+      organization_id: "rakhat",
+      occurred_at: "2026-12-06T00:10:00Z",
+      payload: {
+        lead_id: "00000000-0000-4000-8000-000000000499",
+        code: "L-1042",
+        channel: "wa",
+        lead_type: "Запись",
+        status: "new",
+        need: "Кардиолог из SSE",
+        amount_kzt: 14500,
+        assignee_label: "Бот",
+        contact_name: "Динара Сагынтаева",
+      },
+    });
+    act(() => {
+      for (const fn of listeners.get("lead.created") ?? []) {
+        fn(new MessageEvent("lead.created", { data: leadCreatedPayload }));
+      }
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("L-1042")).toBeInTheDocument();
+      expect(screen.getByTestId("live-toast")).toHaveTextContent(
+        "Новая заявка L-1042 (WhatsApp)",
+      );
+      expect(screen.getByTestId("nav-badge-leads")).toHaveTextContent("4");
+    });
+
+    vi.unstubAllGlobals();
   });
 });

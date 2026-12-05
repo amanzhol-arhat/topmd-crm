@@ -220,10 +220,11 @@ type QuickActionInput struct {
 // LeadService implements lead CRUD, filtering, aggregates, transactional timeline events,
 // 1-hour duplicate merging, RBAC, and PII masking.
 type LeadService struct {
-	store    LeadStore
-	txRunner LeadTxRunner
-	logger   *slog.Logger
-	now      func() time.Time
+	store     LeadStore
+	txRunner  LeadTxRunner
+	logger    *slog.Logger
+	publisher EventPublisher
+	now       func() time.Time
 }
 
 // NewLeadService creates a LeadService.
@@ -236,6 +237,13 @@ func NewLeadService(store LeadStore, txRunner LeadTxRunner, logger *slog.Logger)
 		txRunner: txRunner,
 		logger:   logger,
 		now:      func() time.Time { return time.Now().UTC() },
+	}
+}
+
+// SetPublisher attaches an optional realtime EventPublisher for lead.created/lead.updated events.
+func (s *LeadService) SetPublisher(pub EventPublisher) {
+	if s != nil {
+		s.publisher = pub
 	}
 }
 
@@ -747,6 +755,14 @@ func (s *LeadService) IngestLead(
 		"deduplicated", result.Deduplicated,
 	)
 
+	if s.publisher != nil {
+		evType := EventLeadCreated
+		if result.Deduplicated {
+			evType = EventLeadUpdated
+		}
+		_ = s.publisher.PublishEvent(ctx, result.OrganizationID, evType, buildLeadRealtimePayload(result.LeadDTO, result.Deduplicated))
+	}
+
 	return result, nil
 }
 
@@ -951,6 +967,10 @@ func (s *LeadService) UpdateLead(ctx context.Context, p Principal, leadID pgtype
 		"status", detail.Status,
 	)
 
+	if s.publisher != nil {
+		_ = s.publisher.PublishEvent(ctx, detail.OrganizationID, EventLeadUpdated, buildLeadRealtimePayload(detail.LeadDTO, false))
+	}
+
 	return detail, nil
 }
 
@@ -1048,6 +1068,9 @@ func (s *LeadService) TakeLead(ctx context.Context, p Principal, leadID pgtype.U
 		"organization_id", detail.OrganizationID,
 		"user_id", FormatUUID(p.UserID),
 	)
+	if s.publisher != nil {
+		_ = s.publisher.PublishEvent(ctx, detail.OrganizationID, EventLeadUpdated, buildLeadRealtimePayload(detail.LeadDTO, false))
+	}
 	return detail, nil
 }
 
@@ -1169,6 +1192,9 @@ func (s *LeadService) applyQuickStatusAction(
 		"user_id", FormatUUID(p.UserID),
 		"status", detail.Status,
 	)
+	if s.publisher != nil {
+		_ = s.publisher.PublishEvent(ctx, detail.OrganizationID, EventLeadUpdated, buildLeadRealtimePayload(detail.LeadDTO, false))
+	}
 	return detail, nil
 }
 

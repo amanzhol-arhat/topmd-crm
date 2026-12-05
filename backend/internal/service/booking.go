@@ -90,10 +90,11 @@ type BookLeadResult struct {
 // BookingService orchestrates clinic 1C catalog/slot queries and transactional lead booking
 // exclusively through the topmd-middlelayer adapter.
 type BookingService struct {
-	store    BookingStore
-	txRunner BookingTxRunner
-	client   middlelayer.MiddlelayerClient
-	logger   *slog.Logger
+	store     BookingStore
+	txRunner  BookingTxRunner
+	client    middlelayer.MiddlelayerClient
+	publisher EventPublisher
+	logger    *slog.Logger
 }
 
 // NewBookingService creates a BookingService.
@@ -111,6 +112,13 @@ func NewBookingService(
 		txRunner: txRunner,
 		client:   client,
 		logger:   logger,
+	}
+}
+
+// SetPublisher attaches an optional realtime EventPublisher for lead.updated events after 1C booking.
+func (s *BookingService) SetPublisher(pub EventPublisher) {
+	if s != nil {
+		s.publisher = pub
 	}
 }
 
@@ -378,6 +386,10 @@ func (s *BookingService) BookLead(ctx context.Context, p Principal, leadID pgtyp
 		"date", dateStr,
 		"time", timeStr,
 	)
+
+	if s.publisher != nil {
+		_ = s.publisher.PublishEvent(ctx, p.OrganizationID, EventLeadUpdated, buildLeadRealtimePayload(result.Lead.LeadDTO, false))
+	}
 
 	return result, nil
 }

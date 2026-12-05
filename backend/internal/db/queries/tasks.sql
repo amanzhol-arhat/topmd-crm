@@ -20,6 +20,12 @@ FROM tasks
 WHERE organization_id = $1 AND scope = $2
 ORDER BY is_done ASC, due_at ASC NULLS LAST, created_at DESC;
 
+-- name: ListTasksByLead :many
+SELECT id, organization_id, project_id, lead_id, scope, title, assignee_id, assignee_label, due_at, is_done, created_at
+FROM tasks
+WHERE organization_id = $1 AND lead_id = $2
+ORDER BY created_at DESC;
+
 -- name: CreateTask :one
 INSERT INTO tasks (organization_id, project_id, lead_id, scope, title, assignee_id, assignee_label, due_at, is_done)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)

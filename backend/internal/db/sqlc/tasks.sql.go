@@ -134,6 +134,50 @@ func (q *Queries) GetTaskByIDAndScope(ctx context.Context, arg GetTaskByIDAndSco
 	return i, err
 }
 
+const listTasksByLead = `-- name: ListTasksByLead :many
+SELECT id, organization_id, project_id, lead_id, scope, title, assignee_id, assignee_label, due_at, is_done, created_at
+FROM tasks
+WHERE organization_id = $1 AND lead_id = $2
+ORDER BY created_at DESC
+`
+
+type ListTasksByLeadParams struct {
+	OrganizationID string      `json:"organization_id"`
+	LeadID         pgtype.UUID `json:"lead_id"`
+}
+
+func (q *Queries) ListTasksByLead(ctx context.Context, arg ListTasksByLeadParams) ([]Task, error) {
+	rows, err := q.db.Query(ctx, listTasksByLead, arg.OrganizationID, arg.LeadID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Task{}
+	for rows.Next() {
+		var i Task
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrganizationID,
+			&i.ProjectID,
+			&i.LeadID,
+			&i.Scope,
+			&i.Title,
+			&i.AssigneeID,
+			&i.AssigneeLabel,
+			&i.DueAt,
+			&i.IsDone,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTasksByOrg = `-- name: ListTasksByOrg :many
 SELECT id, organization_id, project_id, lead_id, scope, title, assignee_id, assignee_label, due_at, is_done, created_at
 FROM tasks

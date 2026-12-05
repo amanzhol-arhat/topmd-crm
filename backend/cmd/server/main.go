@@ -40,6 +40,15 @@ func main() {
 	}
 	cookieSecure, _ := strconv.ParseBool(os.Getenv("COOKIE_SECURE"))
 	staticDir := os.Getenv("STATIC_DIR")
+	webhookSecret := os.Getenv("WEBHOOK_SECRET")
+	if webhookSecret == "" {
+		if source == "fixtures" {
+			webhookSecret = "dev-fixtures-webhook-secret"
+			logger.Warn("WEBHOOK_SECRET not set; using local fixtures fallback secret")
+		} else {
+			logger.Warn("WEBHOOK_SECRET not set; incoming webhooks will be rejected (fail-closed)")
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -57,13 +66,21 @@ func main() {
 		pgChecker = queries
 	}
 
-	var vkChecker service.ValkeyHealthChecker
+	var (
+		vkChecker      service.ValkeyHealthChecker
+		dedupStore     adapters.EventDedupStore
+		realtimeBroker adapters.RealtimeBroker
+	)
 	valkeyClient, err := adapters.NewValkeyClient(valkeyURL)
 	if err != nil {
 		logger.Error("failed to initialize valkey client", "err", err)
+		dedupStore = adapters.NewMemoryDedupStore()
+		realtimeBroker = adapters.NewMemoryRealtimeBroker()
 	} else {
 		defer valkeyClient.Close()
 		vkChecker = valkeyClient
+		dedupStore = valkeyClient
+		realtimeBroker = valkeyClient
 	}
 
 	var mlClient middlelayer.MiddlelayerClient
@@ -88,29 +105,39 @@ func main() {
 
 	healthSvc := service.NewHealthService(pgChecker, vkChecker, source)
 	var (
-		authSvc    *service.AuthService
-		contactSvc *service.ContactService
-		taskSvc    *service.TaskService
-		leadSvc    *service.LeadService
-		bookingSvc *service.BookingService
+		authSvc     *service.AuthService
+		contactSvc  *service.ContactService
+		taskSvc     *service.TaskService
+		leadSvc     *service.LeadService
+		bookingSvc  *service.BookingService
+		realtimeSvc *service.RealtimeService
+		webhookSvc  *service.WebhookService
 	)
 	if queries != nil {
+		realtimeSvc = service.NewRealtimeService(realtimeBroker, queries, logger)
 		authSvc = service.NewAuthService(queries, jwtSecret, service.DefaultTokenTTL)
 		contactSvc = service.NewContactService(queries, logger)
 		taskSvc = service.NewTaskService(queries)
 		leadSvc = service.NewLeadService(queries, service.NewPgxLeadTxRunner(pool, queries), logger)
+		leadSvc.SetPublisher(realtimeSvc)
 		bookingSvc = service.NewBookingService(queries, service.NewPgxBookingTxRunner(pool, queries), mlClient, logger)
+		bookingSvc.SetPublisher(realtimeSvc)
+		webhookSvc = service.NewWebhookService(queries, service.NewPgxWebhookTxRunner(pool, queries), dedupStore, realtimeSvc, source, logger)
 	}
 
 	router := httpapi.NewRouter(httpapi.RouterOptions{
-		Health:       healthSvc,
-		Auth:         authSvc,
-		Contacts:     contactSvc,
-		Tasks:        taskSvc,
-		Leads:        leadSvc,
-		Booking:      bookingSvc,
-		CookieSecure: cookieSecure,
-		StaticDir:    staticDir,
+		Health:        healthSvc,
+		Auth:          authSvc,
+		Contacts:      contactSvc,
+		Tasks:         taskSvc,
+		Leads:         leadSvc,
+		Booking:       bookingSvc,
+		Webhooks:      webhookSvc,
+		Realtime:      realtimeSvc,
+		WebhookSecret: webhookSecret,
+		Source:        source,
+		CookieSecure:  cookieSecure,
+		StaticDir:     staticDir,
 	})
 
 	srv := &http.Server{

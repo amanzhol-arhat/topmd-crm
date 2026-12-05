@@ -2,6 +2,28 @@
 
 > После завершения каждого тикета дописывайте короткую запись сверху: дата, тикет, что сделано и какие файлы затронуты (см. `AGENTS.md`).
 
+## 2026-12-06 — CRM-7 (TOP-11): Вебхуки (`omnichannel_topmd`, `HubTalk`, `Binotel`), Valkey-дедупликация и Realtime SSE
+- **Адаптеры Valkey и реалтайм-интерфейсы (`backend/internal/adapters/realtime.go`, `backend/internal/adapters/valkey.go`):**
+  - Добавлены интерфейсы `EventDedupStore` (`AcquireEvent` → `SET <key> 1 NX EX 300`) и `RealtimeBroker` (`Publish`/`Subscribe` по каналам `org:<organization_id>:events`) с боевой реализацией на `valkey-go` (`DedicatedClient` + `SetPubSubHooks`) и потокобезопасными in-memory реализациями для `fixtures`/тестов (`realtime_test.go`).
+- **SQL-запросы и `sqlc` (`dialogs.sql`, `leads.sql`, `tasks.sql` → `backend/internal/db/sqlc/`):**
+  - Добавлены `UpsertDialogByExternalChat`, `FindLatestLeadByContact` и `ListTasksByLead` со строгой фильтрацией по `organization_id` (`check-tenancy.sh` — 0 ошибок).
+- **Бизнес-логика вебхуков и SSE (`backend/internal/service/webhooks.go`, `backend/internal/service/realtime.go`):**
+  - `WebhookService`: транзакционная (`pgx.Tx`) обработка `HandleOmnichannel` (WhatsApp/Instagram, эскалация `state = 'need_operator'`), `HandleVoice` (`HubTalk`: транскрипт, ИИ-сводка, длительность, ночное правило → `lead_type = 'Ночной перезвон'`), `HandleBinotel` (запись `Сверка с Binotel` в `lead_events`) и `SimulateWebhook` (`CRM_SOURCE=fixtures`).
+  - Дедупликация `event_id` через Valkey (`SET NX EX 300`), автосклейка повторов за 1 час в активную заявку и базовое ночное правило (вне `organizations.settings.working_hours` в `Asia/Almaty` → автосоздание задачи `scope = 'clinic'` на `08:00` следующего утра).
+  - `RealtimeService`: публикация и подписка на `org:<organization_id>:events` (`lead.created`, `lead.updated`, `dialog.message`, `dialog.state_changed`), строгая изоляция клиник, `403` для `topmd_team` и обязательный PII Masking для `topmd_support` (только `support_access = true`).
+  - В `LeadService` и `BookingService` добавлена публикация `lead.created`/`lead.updated` после коммита.
+- **HTTP-слой и конфигурация (`backend/internal/http/webhooks.go`, `realtime.go`, `router.go`, `backend/cmd/server/main.go`, `.env.example`):**
+  - Подключены `POST /api/webhooks/{omnichannel,voice,binotel}` с constant-time проверкой `X-Webhook-Secret` (`WEBHOOK_SECRET`, fail-closed при отсутствии в `http`-режиме), `POST /api/dev/simulate-webhook` (только `CRM_SOURCE=fixtures`) и `GET /api/events/stream` (SSE с keepalive, вынесенный из-под 30s timeout).
+- **Фронтенд SSE без перезагрузки (`frontend/src/lib/realtime.ts`, `types/crm.ts`, `App.tsx`, `LeadsPage.tsx`, `LeadDrawer.tsx`):**
+  - Подключена подписка `EventSource` к `/api/events/stream`: мгновенное обновление Канбана/Списка, открытого Drawer, красных бейджей сайдбара и live-уведомлений (toast) при `lead.created`, `lead.updated`, `dialog.message`, `dialog.state_changed`.
+- **Документация, тесты и проверка:**
+  - Обновлён `docs/CONTRACTS.md` (JSON-схемы `omnichannel_topmd`, `HubTalk`, `Binotel`, `/api/dev/simulate-webhook` и SSE `/api/events/stream`).
+  - Добавлены табличные unit- и HTTP-тесты: `backend/internal/adapters/realtime_test.go`, `backend/internal/service/webhooks_test.go`, `backend/internal/http/webhooks_test.go` (секрет, идемпотентность `event_id`, ночная задача 08:00, сверка Binotel, изоляция SSE `rakhat` vs `ndda`, PII Masking для `topmd_support`), плюс Vitest-тест SSE-обновления UI в `frontend/src/App.test.tsx`.
+  - Живое API + Valkey + SSE QA против `topmd-crm-postgres` + `topmd-crm-valkey` (22/22 проверок): `/healthz` (`postgres: ok`, `valkey: ok`), проверка `X-Webhook-Secret` (`401`), реальные ключи `webhook:*` в Valkey с `TTL ~300s` (`duplicate_event: true`), 1-часовая склейка с эскалацией `need_operator`, ночной звонок `HubTalk` (`22:40 Asia/Almaty` → `Ночной перезвон`, задача `scope = 'clinic'` на `08:00 Asia/Almaty`), `Binotel` (`Сверка с Binotel` + кросс-тенантный отказ `404`), живая изоляция Valkey Pub/Sub → SSE (`rakhat` с подменённым `?organization_id=ndda` не получил события `ndda`; `topmd_support` получил PII-маскированный поток; `topmd_team` → `403`).
+  - Живое браузерное QA (headless Chrome CDP против Go-сервера `CRM_SOURCE=fixtures` + `frontend/dist`, 11/11 проверок, `0` console/page errors, `0` утечек PII/секретов в логах сервера): вход под `operator@rakhat.kz`, мгновенное появление карточек `WhatsApp` (`escalate: true`) и ночного звонка `HubTalk` (`is_night: true`) в Канбане **без F5**, live-уведомления (toast), живой пересчёт красных бейджей сайдбара (`Заявки`, `Диалоги`), обновление таймлайна открытого Drawer `L-1041` при `Binotel` без F5. База и Valkey после QA возвращены в чистый demo-seed.
+  - `cd frontend && npm run build` — собрано (`dist/`, 102.27 kB gzip).
+  - `make check` — `0` ошибок (`sqlc generate && sqlc diff`, `check-tenancy.sh`, `check-no-raw-sql.sh`, `go test -race ./...`, `tsc --noEmit`, `vitest run`).
+
 ## 2026-12-05 — CRM-6 (TOP-10): Фронтенд Shell, навигация с бейджами, Канбан/Список и правый Drawer заявки
 - **Типы, API-клиент, роутинг и форматирование (`frontend/src/types/crm.ts`, `frontend/src/lib/`):**
   - `types/crm.ts`: TypeScript-контракты под `docs/CONTRACTS.md` (Auth, Leads, LeadDetail, Contacts/Reveal, Tasks, 1C Catalog/Slots/Book, Health), константы этапов `STAGES` (`#2F80ED`, `#C98A00`, `#8E5BD9`, `#23955B`, `#6B7884`, `#C9483B`) и каналов `CHANNELS` (`voice`, `wa`, `ig`) по `.agents/skills/ui-topmd-screen/references/design-tokens.md`.

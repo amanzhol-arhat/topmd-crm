@@ -56,6 +56,7 @@ interface LeadDrawerProps {
   leadId: string | null;
   organizationId?: string;
   user: UserProfile;
+  refreshTick?: number;
   onClose: () => void;
   onLeadUpdated: (lead: LeadDetailDTO) => void;
 }
@@ -64,6 +65,7 @@ export function LeadDrawer({
   leadId,
   organizationId,
   user,
+  refreshTick = 0,
   onClose,
   onLeadUpdated,
 }: LeadDrawerProps) {
@@ -138,6 +140,24 @@ export function LeadDrawer({
     }
     void loadLead(leadId);
   }, [leadId, loadLead]);
+
+  useEffect(() => {
+    if (!leadId || refreshTick <= 0) return;
+    let active = true;
+    const refreshSilently = async () => {
+      try {
+        const detail = await getLead(leadId, organizationId);
+        if (!active) return;
+        setLead(detail);
+      } catch {
+        // Keep existing drawer state if background refresh fails.
+      }
+    };
+    void refreshSilently();
+    return () => {
+      active = false;
+    };
+  }, [leadId, organizationId, refreshTick]);
 
   useEffect(() => {
     if (!leadId) return;

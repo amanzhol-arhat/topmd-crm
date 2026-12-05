@@ -52,6 +52,11 @@
 | `GET` | `/api/1c/catalog` | `clinic_operator`, `clinic_admin` | Каталог филиалов и врачей 1С через `topmd-middlelayer` (опц. `?branch_id=&filial=&specialty=&q=`), таймзона `Asia/Almaty` | implemented (CRM-5) |
 | `GET` | `/api/1c/slots` | `clinic_operator`, `clinic_admin` | Свободные слоты врача через `topmd-middlelayer` (`?doctor=<id>&date=YYYY-MM-DD`, таймзона `Asia/Almaty`) | implemented (CRM-5) |
 | `POST` | `/api/leads/{id}/book` | `clinic_operator`, `clinic_admin` | Запись пациента в 1С через `topmd-middlelayer` с `idempotencyKey` и без авторетрая; в `pgx.Tx` сохраняет `external_ref`, ставит `status = 'done'`, пишет `lead_events` (`Запись в 1С`) и `audit_logs` (`lead.book_1c`) | implemented (CRM-5) |
+| `POST` | `/api/webhooks/omnichannel` | `X-Webhook-Secret` | Приём входящего сообщения WhatsApp/Instagram или эскалации бота (`state = 'need_operator'`) от `omnichannel_topmd` с Valkey-дедупликацией `event_id` (`SET NX EX 300`), автосклейкой за 1 час, ночным правилом и SSE-пушем | implemented (CRM-7) |
+| `POST` | `/api/webhooks/voice` | `X-Webhook-Secret` | Приём завершённого звонка `HubTalk` (транскрипт, ИИ-сводка, длительность, ночной перезвон → задача `scope='clinic'` на 08:00 следующего дня) с Valkey-дедупликацией и SSE-пушем | implemented (CRM-7) |
+| `POST` | `/api/webhooks/binotel` | `X-Webhook-Secret` | Приём события исходящего звонка оператора из `Binotel` (запись `Сверка с Binotel` в `lead_events` строго в рамках `organization_id` + SSE `lead.updated`) | implemented (CRM-7) |
+| `GET` | `/api/events/stream` | `clinic_operator`, `clinic_admin`, `topmd_support` | Server-Sent Events (SSE) поток из Valkey Pub/Sub с изоляцией по каналу `org:<organization_id>:events` (для `topmd_support` — только `support_access = true` и строго PII Masking) | implemented (CRM-7) |
+| `POST` | `/api/dev/simulate-webhook` | fixtures-only | Демо-симулятор входящего вебхука (`omnichannel` / `voice` / `binotel`), доступен **только** при `CRM_SOURCE=fixtures` (в `http` возвращает `404`) | implemented (CRM-7) |
 
 ### 2.1. Контракт Auth API
 
@@ -272,13 +277,179 @@
 
 ---
 
-## 4. Входящие вебхуки
+## 4. Входящие вебхуки и Realtime SSE
 
-- Обязательная проверка подписи/секрета входящего запроса.
-- Дедупликация через Valkey: `SET <webhook_key> 1 NX EX 300`.
-- Дедупликация обращений: повторное обращение с того же номера в рамках 1 часа склеивается в активную заявку.
+- **Авторизация вебхуков:** обязательный заголовок `X-Webhook-Secret`, сравнивается в constant-time с `WEBHOOK_SECRET`. При пустом `WEBHOOK_SECRET` в продакшене (`CRM_SOURCE != fixtures`) эндпоинты fail-closed (`503 Service Unavailable`).
+- **Идемпотентность (Valkey):** `SET webhook:<source>:<event_id> 1 NX EX 300`. Повторный `event_id` в течение 300 секунд возвращает `200 OK` с `{"status": "duplicate", "duplicate_event": true}` без создания дублей.
+- **Склейка обращений:** повторное обращение того же контакта в рамках 1 часа в ту же организацию склеивается в активную заявку (`new`/`work`/`cb`) с записью в `lead_events`.
+- **Ночное правило:** если `is_night = true` или время события выходит за пределы `organizations.settings.working_hours` (в часовом поясе `organizations.settings.timezone`, по умолчанию `Asia/Almaty`), заявка получает `lead_type = "Ночной перезвон"`, диалог — `state = "night_callback"`, и автоматически создаётся задача `scope = "clinic"` с `due_at = 08:00` следующего утра (для ночных звонков до 08:00 — на 08:00 того же утра).
 
 | Источник | Путь | Проверка подписи | Статус |
 | :--- | :--- | :--- | :--- |
-| `omnichannel_topmd` | `POST /api/webhooks/omnichannel` | TBD | planned |
-| `Binotel` / `HubTalk` | `POST /api/webhooks/telephony` | TBD | planned |
+| `omnichannel_topmd` | `POST /api/webhooks/omnichannel` | `X-Webhook-Secret` | implemented (CRM-7) |
+| `HubTalk` | `POST /api/webhooks/voice` | `X-Webhook-Secret` | implemented (CRM-7) |
+| `Binotel` | `POST /api/webhooks/binotel` | `X-Webhook-Secret` | implemented (CRM-7) |
+| Демо-симулятор (`CRM_SOURCE=fixtures`) | `POST /api/dev/simulate-webhook` | только `CRM_SOURCE=fixtures` (`404` в `http`) | implemented (CRM-7) |
+| Realtime SSE | `GET /api/events/stream` | Session cookie / Bearer JWT + RBAC | implemented (CRM-7) |
+
+### 4.1. `POST /api/webhooks/omnichannel` (`omnichannel_topmd`)
+
+- Request JSON:
+  ```json
+  {
+    "event_id": "omni-20261206-001",
+    "organization_id": "rakhat",
+    "channel": "wa",
+    "external_chat_id": "wa-77015550134",
+    "display_name": "Динара Сагынтаева",
+    "phone": "+77015550134",
+    "ig_username": null,
+    "language": "ru",
+    "last_filial": "Жетысу",
+    "sender_type": "patient",
+    "message": "Здравствуйте! Можно записаться на УЗИ завтра?",
+    "state": "need_operator",
+    "escalate": true,
+    "need": "УЗИ щитовидной железы",
+    "ai_summary": "Пациент просит живого оператора для подбора слота.",
+    "amount_kzt": 14500,
+    "is_night": false,
+    "occurred_at": "2026-12-06T09:15:00+05:00"
+  }
+  ```
+  (`channel`: `wa` | `ig`; `sender_type`: `patient` | `bot` | `operator`; `state`: `bot` | `need_operator` | `night_callback` | `closed_by_bot` | `closed`, опционально).
+- Response `200 OK`:
+  ```json
+  {
+    "status": "processed",
+    "event_id": "omni-20261206-001",
+    "source": "omnichannel",
+    "duplicate_event": false,
+    "lead_deduplicated": false,
+    "is_night": false,
+    "lead": { "...": "LeadDetailDTO" },
+    "dialog": {
+      "id": "...",
+      "organization_id": "rakhat",
+      "contact_id": "...",
+      "lead_id": "...",
+      "channel": "wa",
+      "external_chat_id": "wa-77015550134",
+      "state": "need_operator",
+      "last_message": "Здравствуйте! Можно записаться на УЗИ завтра?",
+      "last_message_at": "2026-12-06T04:15:00Z"
+    },
+    "message": {
+      "id": "...",
+      "dialog_id": "...",
+      "sender_type": "patient",
+      "body": "Здравствуйте! Можно записаться на УЗИ завтра?",
+      "created_at": "2026-12-06T04:15:00Z"
+    },
+    "night_task": null
+  }
+  ```
+
+### 4.2. `POST /api/webhooks/voice` (`HubTalk`)
+
+- Request JSON:
+  ```json
+  {
+    "event_id": "hubtalk-20261206-001",
+    "organization_id": "rakhat",
+    "call_id": "ht-call-9041",
+    "display_name": "Марат Жумабеков",
+    "phone": "+77075551122",
+    "language": "ru",
+    "last_filial": "Тлендиева",
+    "transcript": "Пациент: Здравствуйте, хочу к терапевту утром...",
+    "ai_summary": "Ночной звонок: просит перезвонить утром для записи к терапевту.",
+    "need": "Приём терапевта утром",
+    "duration_sec": 84,
+    "amount_kzt": 15000,
+    "is_night": true,
+    "escalate": false,
+    "occurred_at": "2026-12-05T22:40:00+05:00"
+  }
+  ```
+- Response `200 OK`: структура `WebhookResult` (`source: "voice"`, `lead` с `lead_type: "Ночной перезвон"`, `dialog` с `state: "night_callback"`, `message` с транскриптом, `night_task` с `scope: "clinic"` и `due_at` на `08:00` по `Asia/Almaty`).
+
+### 4.3. `POST /api/webhooks/binotel` (`Binotel`)
+
+- Request JSON (требуется `lead_id`, `lead_code` или `phone` в рамках `organization_id`):
+  ```json
+  {
+    "event_id": "binotel-20261206-001",
+    "organization_id": "rakhat",
+    "call_id": "bn-out-7712",
+    "lead_code": "L-1041",
+    "phone": "+77015550134",
+    "operator_name": "Оператор 1 (Айгерим)",
+    "operator_ext": "101",
+    "disposition": "ANSWERED",
+    "duration_sec": 68,
+    "note": "Подтвердили утренний слот",
+    "occurred_at": "2026-12-06T08:15:00+05:00"
+  }
+  ```
+- Поведение: ищет заявку строго по `organization_id`, обновляет `leads.updated_at`, добавляет в `lead_events` запись `kind = "Сверка с Binotel"` и публикует SSE `lead.updated`.
+- Response `200 OK`: `WebhookResult` (`source: "binotel"`, `lead` с обновлённым `timeline`).
+
+### 4.4. `POST /api/dev/simulate-webhook` (`CRM_SOURCE=fixtures`)
+
+- Доступен только при `CRM_SOURCE=fixtures`; в режиме `http` возвращает `404 Not Found`.
+- Request JSON (все поля опциональны; по умолчанию генерируется входящий WhatsApp для `rakhat`):
+  ```json
+  {
+    "kind": "omnichannel",
+    "organization_id": "rakhat",
+    "channel": "wa",
+    "display_name": "Динара Сагынтаева",
+    "phone": "+77015559901",
+    "message": "Здравствуйте! Запишите на приём к кардиологу",
+    "need": "Консультация кардиолога",
+    "amount_kzt": 14500,
+    "escalate": true,
+    "is_night": false
+  }
+  ```
+  Поддерживаются `kind`: `"omnichannel"` (`wa`/`ig`), `"voice"` (`HubTalk`), `"binotel"` (по `lead_code`/`lead_id`/`phone`).
+
+### 4.5. Realtime SSE (`GET /api/events/stream`)
+
+- **Транспорт:** `text/event-stream; charset=utf-8`, `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`, keepalive-комментарии `: keepalive` каждые 25 сек.
+- **Изоляция:** Valkey Pub/Sub канал `org:<organization_id>:events`.
+  - Для `clinic_operator` / `clinic_admin` `organization_id` берётся **строго из JWT (`r.Context()`)**, query-параметр `?organization_id=` игнорируется.
+  - Для `topmd_support` допускается `?organization_id=<org>` только при `organizations.settings.support_access = true` (иначе `403`); все PII-поля в payload маскируются (`pii_masked: true`).
+  - Для `topmd_team` возвращается `403 Forbidden`.
+- **Служебный кадр подключения:**
+  ```text
+  event: connected
+  data: {"organization_id":"rakhat","channel":"org:rakhat:events"}
+  ```
+- **Доменные события (`id`, `event`, `data`):**
+  - `lead.created` — создана новая заявка (`LeadRealtimePayload`: `lead_id`, `code`, `channel`, `lead_type`, `status`, `need`, `amount_kzt`, `assignee_label`, `contact_name`, `contact_phone`, `contact_ig`, `pii_masked`).
+  - `lead.updated` — заявка обновлена (смена этапа, склейка повтора, 1С-запись, сверка Binotel).
+  - `dialog.message` — новое сообщение в диалоге (`DialogMessageRealtimePayload`: `dialog_id`, `lead_id`, `lead_code`, `channel`, `external_chat_id`, `state`, `message_id`, `sender_type`, `body`, `contact_name`, `pii_masked`).
+  - `dialog.state_changed` — смена статуса диалога (`DialogStateRealtimePayload`: `dialog_id`, `lead_id`, `lead_code`, `channel`, `external_chat_id`, `previous_state`, `state`, `contact_name`, `pii_masked`).
+- **Обёртка `data`:**
+  ```json
+  {
+    "id": "evt-1796499077377-a1b2c3d4",
+    "type": "lead.created",
+    "organization_id": "rakhat",
+    "occurred_at": "2026-12-06T04:15:00Z",
+    "payload": {
+      "lead_id": "00000000-0000-4000-8000-000000000499",
+      "code": "L-1042",
+      "channel": "wa",
+      "lead_type": "Перевод на оператора",
+      "status": "new",
+      "need": "УЗИ щитовидной железы",
+      "amount_kzt": 14500,
+      "assignee_label": "Бот",
+      "contact_name": "Динара Сагынтаева",
+      "contact_phone": "+77015550134"
+    }
+  }
+  ```

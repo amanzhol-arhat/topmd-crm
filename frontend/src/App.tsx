@@ -1,4 +1,4 @@
-import { Loader2 } from "lucide-react";
+import { Bell, Loader2, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { LoginPage } from "@/components/auth/LoginPage";
 import { AppShell } from "@/components/layout/AppShell";
@@ -12,13 +12,22 @@ import {
   listTasks,
   logout,
 } from "@/lib/api";
+import { subscribeRealtimeEvents } from "@/lib/realtime";
 import { useAppRouter } from "@/lib/router";
-import type {
-  HealthReport,
-  NavBadges,
-  NavSectionId,
-  UserProfile,
+import {
+  CHANNELS,
+  type HealthReport,
+  type NavBadges,
+  type NavSectionId,
+  type RealtimeEvent,
+  type UserProfile,
 } from "@/types/crm";
+
+interface LiveToast {
+  id: string;
+  title: string;
+  body: string;
+}
 
 const EMPTY_BADGES: NavBadges = {
   newLeads: 0,
@@ -33,6 +42,11 @@ export function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [badges, setBadges] = useState<NavBadges>(EMPTY_BADGES);
   const [searchQuery, setSearchQuery] = useState("");
+  const [realtimeTick, setRealtimeTick] = useState(0);
+  const [lastUpdatedLeadId, setLastUpdatedLeadId] = useState<string | null>(
+    null,
+  );
+  const [liveToasts, setLiveToasts] = useState<LiveToast[]>([]);
 
   const isDemoSource = health?.source === "fixtures";
 
@@ -102,16 +116,87 @@ export function App() {
     const needOperatorDialogs =
       dialogsCount.status === "fulfilled" ? dialogsCount.value : 0;
 
-    setBadges({ newLeads, overdueTasks, needOperatorDialogs });
+    setBadges((prev) => ({
+      newLeads,
+      overdueTasks,
+      needOperatorDialogs:
+        needOperatorDialogs > 0 ? needOperatorDialogs : prev.needOperatorDialogs,
+    }));
   }, []);
 
   useEffect(() => {
     if (!user) {
       setBadges(EMPTY_BADGES);
+      setLiveToasts([]);
       return;
     }
     void loadBadges(user);
   }, [user, loadBadges]);
+
+  const pushToast = useCallback((id: string, title: string, body: string) => {
+    setLiveToasts((prev) => [{ id, title, body }, ...prev].slice(0, 3));
+    window.setTimeout(() => {
+      setLiveToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 6000);
+  }, []);
+
+  useEffect(() => {
+    if (!user || user.role === "topmd_team") {
+      return;
+    }
+
+    const handleRealtimeEvent = (ev: RealtimeEvent) => {
+      if (ev.type === "lead.created" || ev.type === "lead.updated") {
+        setRealtimeTick((v) => v + 1);
+        setLastUpdatedLeadId(ev.payload.lead_id);
+        void loadBadges(user);
+
+        if (ev.type === "lead.created") {
+          const chLabel = CHANNELS[ev.payload.channel]?.label ?? ev.payload.channel;
+          const who = ev.payload.contact_name || "Новый пациент";
+          pushToast(
+            ev.id,
+            `Новая заявка ${ev.payload.code} (${chLabel})`,
+            `${who}${ev.payload.need ? ` — ${ev.payload.need}` : ""}`,
+          );
+        }
+        return;
+      }
+
+      if (ev.type === "dialog.message") {
+        setRealtimeTick((v) => v + 1);
+        if (ev.payload.lead_id) {
+          setLastUpdatedLeadId(ev.payload.lead_id);
+        }
+        const chLabel = CHANNELS[ev.payload.channel]?.label ?? ev.payload.channel;
+        const who = ev.payload.contact_name || ev.payload.lead_code || "Диалог";
+        pushToast(
+          ev.id,
+          `Новое сообщение (${chLabel}) — ${who}`,
+          ev.payload.body,
+        );
+        return;
+      }
+
+      if (ev.type === "dialog.state_changed") {
+        if (ev.payload.state === "need_operator") {
+          setBadges((prev) => ({
+            ...prev,
+            needOperatorDialogs: prev.needOperatorDialogs + 1,
+          }));
+          const who = ev.payload.contact_name || ev.payload.lead_code || "Диалог";
+          pushToast(
+            ev.id,
+            "Нужен оператор",
+            `${who} — бот передал диалог оператору`,
+          );
+        }
+        void loadBadges(user);
+      }
+    };
+
+    return subscribeRealtimeEvents({ onEvent: handleRealtimeEvent });
+  }, [user, loadBadges, pushToast]);
 
   const handleLoginSuccess = (loggedInUser: UserProfile) => {
     setUser(loggedInUser);
@@ -177,6 +262,8 @@ export function App() {
           user={user}
           searchQuery={searchQuery}
           onBadgesSync={handleNewLeadsSync}
+          realtimeTick={realtimeTick}
+          lastUpdatedLeadId={lastUpdatedLeadId}
         />
       ) : (
         <PlaceholderSection
@@ -184,6 +271,46 @@ export function App() {
           canViewLeads={user.role !== "topmd_team"}
           onBackToLeads={() => handleSelectSection("leads")}
         />
+      )}
+
+      {liveToasts.length > 0 && (
+        <div
+          aria-live="polite"
+          className="pointer-events-none fixed right-5 bottom-5 z-50 flex w-80 flex-col gap-2"
+        >
+          {liveToasts.map((toast) => (
+            <div
+              key={toast.id}
+              role="status"
+              data-testid="live-toast"
+              className="pointer-events-auto flex items-start gap-2.5 rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2.5 shadow-lg"
+            >
+              <Bell className="mt-0.5 h-4 w-4 shrink-0 text-[#1769C2]" />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-xs font-semibold text-[#1B2733]">
+                  {toast.title}
+                </div>
+                {toast.body && (
+                  <div className="mt-0.5 line-clamp-2 text-xs text-[#5A6876]">
+                    {toast.body}
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                aria-label="Скрыть уведомление"
+                onClick={() =>
+                  setLiveToasts((prev) =>
+                    prev.filter((item) => item.id !== toast.id),
+                  )
+                }
+                className="text-[#8B98A6] hover:text-[#1B2733]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
       )}
     </AppShell>
   );

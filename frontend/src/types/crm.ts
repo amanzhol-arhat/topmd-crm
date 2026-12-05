@@ -324,3 +324,76 @@ export interface NavBadges {
   needOperatorDialogs: number;
   overdueTasks: number;
 }
+
+export type RealtimeEventType =
+  | "lead.created"
+  | "lead.updated"
+  | "dialog.message"
+  | "dialog.state_changed";
+
+export interface LeadRealtimePayload {
+  lead_id: string;
+  code: string;
+  channel: LeadChannelId;
+  lead_type: string;
+  status: LeadStageId;
+  need: string;
+  amount_kzt: number;
+  assignee_label: string;
+  deduplicated?: boolean;
+  contact_name?: string;
+  contact_phone?: string | null;
+  contact_ig?: string | null;
+  pii_masked?: boolean;
+}
+
+export interface DialogMessageRealtimePayload {
+  dialog_id: string;
+  lead_id?: string;
+  lead_code?: string;
+  channel: LeadChannelId;
+  external_chat_id: string;
+  state: string;
+  message_id: string;
+  sender_type: "patient" | "bot" | "operator";
+  body: string;
+  contact_name?: string;
+  contact_phone?: string | null;
+  contact_ig?: string | null;
+  pii_masked?: boolean;
+}
+
+export interface DialogStateRealtimePayload {
+  dialog_id: string;
+  lead_id?: string;
+  lead_code?: string;
+  channel: LeadChannelId;
+  external_chat_id: string;
+  previous_state?: string;
+  state: string;
+  contact_name?: string;
+  pii_masked?: boolean;
+}
+
+export type RealtimeEvent =
+  | {
+      id: string;
+      type: "lead.created" | "lead.updated";
+      organization_id: string;
+      occurred_at: string;
+      payload: LeadRealtimePayload;
+    }
+  | {
+      id: string;
+      type: "dialog.message";
+      organization_id: string;
+      occurred_at: string;
+      payload: DialogMessageRealtimePayload;
+    }
+  | {
+      id: string;
+      type: "dialog.state_changed";
+      organization_id: string;
+      occurred_at: string;
+      payload: DialogStateRealtimePayload;
+    };

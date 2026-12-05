@@ -29,6 +29,7 @@ type Querier interface {
 	DeleteLead(ctx context.Context, arg DeleteLeadParams) error
 	DeleteProject(ctx context.Context, arg DeleteProjectParams) error
 	DeleteTask(ctx context.Context, arg DeleteTaskParams) error
+	FindLatestLeadByContact(ctx context.Context, arg FindLatestLeadByContactParams) (Lead, error)
 	FindRecentActiveLeadByContact(ctx context.Context, arg FindRecentActiveLeadByContactParams) (Lead, error)
 	GetContactByID(ctx context.Context, arg GetContactByIDParams) (Contact, error)
 	GetContactByIGUsername(ctx context.Context, arg GetContactByIGUsernameParams) (Contact, error)
@@ -58,6 +59,7 @@ type Querier interface {
 	ListMessagesByDialog(ctx context.Context, arg ListMessagesByDialogParams) ([]Message, error)
 	ListOrganizations(ctx context.Context) ([]Organization, error)
 	ListProjectsByOrg(ctx context.Context, organizationID string) ([]Project, error)
+	ListTasksByLead(ctx context.Context, arg ListTasksByLeadParams) ([]Task, error)
 	ListTasksByOrg(ctx context.Context, organizationID string) ([]Task, error)
 	ListTasksByOrgAndScope(ctx context.Context, arg ListTasksByOrgAndScopeParams) ([]Task, error)
 	ListUsersByOrg(ctx context.Context, organizationID string) ([]User, error)
@@ -77,6 +79,7 @@ type Querier interface {
 	UpsertContactByIGUsername(ctx context.Context, arg UpsertContactByIGUsernameParams) (Contact, error)
 	UpsertContactByPhone(ctx context.Context, arg UpsertContactByPhoneParams) (Contact, error)
 	UpsertDialog(ctx context.Context, arg UpsertDialogParams) (Dialog, error)
+	UpsertDialogByExternalChat(ctx context.Context, arg UpsertDialogByExternalChatParams) (Dialog, error)
 	UpsertLeadByCode(ctx context.Context, arg UpsertLeadByCodeParams) (Lead, error)
 	UpsertLeadEvent(ctx context.Context, arg UpsertLeadEventParams) (LeadEvent, error)
 	UpsertMessage(ctx context.Context, arg UpsertMessageParams) (Message, error)

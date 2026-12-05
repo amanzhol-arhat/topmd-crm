@@ -34,12 +34,16 @@ interface LeadsPageProps {
   user: UserProfile;
   searchQuery: string;
   onBadgesSync: (newLeadsCount: number) => void;
+  realtimeTick?: number;
+  lastUpdatedLeadId?: string | null;
 }
 
 export function LeadsPage({
   user,
   searchQuery,
   onBadgesSync,
+  realtimeTick = 0,
+  lastUpdatedLeadId = null,
 }: LeadsPageProps) {
   const [viewMode, setViewMode] = useState<ViewMode>("kanban");
   const [channelFilter, setChannelFilter] = useState<ChannelFilter>("all");
@@ -114,6 +118,12 @@ export function LeadsPage({
   useEffect(() => {
     void fetchLeadsList();
   }, [fetchLeadsList]);
+
+  useEffect(() => {
+    if (realtimeTick > 0) {
+      void fetchLeadsList();
+    }
+  }, [realtimeTick, fetchLeadsList]);
 
   const handleMoveLead = async (leadId: string, targetStage: LeadStageId) => {
     if (!canEdit) return;
@@ -386,6 +396,11 @@ export function LeadsPage({
         leadId={selectedLeadId}
         organizationId={isSupport ? supportOrgFilter || undefined : undefined}
         user={user}
+        refreshTick={
+          selectedLeadId && lastUpdatedLeadId === selectedLeadId
+            ? realtimeTick
+            : 0
+        }
         onClose={() => setSelectedLeadId(null)}
         onLeadUpdated={handleLeadUpdated}
       />

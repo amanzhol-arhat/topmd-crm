@@ -357,6 +357,55 @@ func (q *Queries) UpsertDialog(ctx context.Context, arg UpsertDialogParams) (Dia
 	return i, err
 }
 
+const upsertDialogByExternalChat = `-- name: UpsertDialogByExternalChat :one
+INSERT INTO dialogs (organization_id, contact_id, lead_id, channel, external_chat_id, state, last_message, last_message_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (organization_id, channel, external_chat_id) DO UPDATE
+SET contact_id = EXCLUDED.contact_id,
+    lead_id = COALESCE(EXCLUDED.lead_id, dialogs.lead_id),
+    state = EXCLUDED.state,
+    last_message = CASE WHEN EXCLUDED.last_message <> '' THEN EXCLUDED.last_message ELSE dialogs.last_message END,
+    last_message_at = GREATEST(dialogs.last_message_at, EXCLUDED.last_message_at)
+RETURNING id, organization_id, contact_id, lead_id, channel, external_chat_id, state, last_message, last_message_at
+`
+
+type UpsertDialogByExternalChatParams struct {
+	OrganizationID string             `json:"organization_id"`
+	ContactID      pgtype.UUID        `json:"contact_id"`
+	LeadID         pgtype.UUID        `json:"lead_id"`
+	Channel        string             `json:"channel"`
+	ExternalChatID string             `json:"external_chat_id"`
+	State          string             `json:"state"`
+	LastMessage    string             `json:"last_message"`
+	LastMessageAt  pgtype.Timestamptz `json:"last_message_at"`
+}
+
+func (q *Queries) UpsertDialogByExternalChat(ctx context.Context, arg UpsertDialogByExternalChatParams) (Dialog, error) {
+	row := q.db.QueryRow(ctx, upsertDialogByExternalChat,
+		arg.OrganizationID,
+		arg.ContactID,
+		arg.LeadID,
+		arg.Channel,
+		arg.ExternalChatID,
+		arg.State,
+		arg.LastMessage,
+		arg.LastMessageAt,
+	)
+	var i Dialog
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.ContactID,
+		&i.LeadID,
+		&i.Channel,
+		&i.ExternalChatID,
+		&i.State,
+		&i.LastMessage,
+		&i.LastMessageAt,
+	)
+	return i, err
+}
+
 const upsertMessage = `-- name: UpsertMessage :one
 INSERT INTO messages (id, dialog_id, sender_type, sender_id, body, created_at)
 SELECT $1, d.id, $2, $3, $4, $5

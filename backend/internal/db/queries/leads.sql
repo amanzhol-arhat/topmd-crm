@@ -100,6 +100,15 @@ WHERE organization_id = $1
 ORDER BY created_at DESC
 LIMIT 1;
 
+-- name: FindLatestLeadByContact :one
+SELECT id, code, organization_id, project_id, contact_id, channel, lead_type, status,
+       need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
+FROM leads
+WHERE organization_id = $1
+  AND contact_id = $2
+ORDER BY (CASE WHEN status IN ('new', 'work', 'cb') THEN 0 ELSE 1 END) ASC, created_at DESC
+LIMIT 1;
+
 -- name: CreateLead :one
 INSERT INTO leads (
     code, organization_id, project_id, contact_id, channel, lead_type, status,
