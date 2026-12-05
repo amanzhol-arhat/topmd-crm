@@ -23,7 +23,8 @@
 
 | Метод | Путь | Роли | Описание | Статус |
 | :--- | :--- | :--- | :--- | :--- |
-| `GET` | `/api/health` | public | Проверка доступности сервиса | planned |
+| `GET` | `/healthz` | public | Liveness/Readiness проверка коннекта к PostgreSQL (`sqlc HealthPing`) и Valkey (`Ping`); `200 OK` или `503 Service Unavailable` | implemented (CRM-1) |
+| `GET` | `/api/health` | public | Алиас `/healthz` под префиксом `/api` | implemented (CRM-1) |
 | `POST` | `/api/contacts/:id/reveal` | `topmd_support` | Раскрытие маскированного телефона с записью в `audit_logs` | planned |
 
 ---

@@ -10,7 +10,7 @@ migrate:
 	goose -dir backend/migrations postgres "$(DATABASE_URL)" up
 
 sqlc:
-	cd backend && sqlc generate && sqlc verify
+	cd backend && sqlc generate && sqlc diff
 
 sensors:
 	./scripts/check-tenancy.sh

@@ -1,0 +1,42 @@
+@import "tailwindcss";
+
+:root {
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+
+  /* TopMD CRM Design Tokens (112.html) */
+  --sidebar-bg: #0e2a3e;
+  --sidebar-text: #c9d6e2;
+  --sidebar-active-bg: #1b4361;
+  --sidebar-active-text: #ffffff;
+
+  --page-bg: #eef2f6;
+  --surface: #ffffff;
+  --border: #dce3ea;
+  --divider: #e6ebf0;
+
+  --primary: #1769c2;
+  --primary-hover: #0f4f96;
+  --text-primary: #1b2733;
+  --text-secondary: #5a6876;
+  --text-body: #33414e;
+  --danger: #d93636;
+  --danger-strong: #b42323;
+
+  /* Kanban stages */
+  --stage-new: #2f80ed;
+  --stage-work: #c98a00;
+  --stage-cb: #8e5bd9;
+  --stage-done: #23955b;
+  --stage-nocall: #6b7884;
+  --stage-ref: #c9483b;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.4;
+  background-color: var(--page-bg);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+}
