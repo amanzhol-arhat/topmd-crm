@@ -64,6 +64,11 @@
 | `POST` | `/api/webhooks/binotel` | `X-Webhook-Secret` | Приём события исходящего звонка оператора из `Binotel` (запись `Сверка с Binotel` в `lead_events` строго в рамках `organization_id` + SSE `lead.updated`) | implemented (CRM-7) |
 | `GET` | `/api/events/stream` | `clinic_operator`, `clinic_admin`, `topmd_support` | Server-Sent Events (SSE) поток из Valkey Pub/Sub с изоляцией по каналу `org:<organization_id>:events` (для `topmd_support` — только `support_access = true` и строго PII Masking) | implemented (CRM-7) |
 | `POST` | `/api/dev/simulate-webhook` | fixtures-only | Демо-симулятор входящего вебхука (`omnichannel` / `voice` / `binotel`), доступен **только** при `CRM_SOURCE=fixtures` (в `http` возвращает `404`) | implemented (CRM-7) |
+| `GET` | `/api/dialogs` | `clinic_operator`, `clinic_admin`, `topmd_support` | Список диалогов (Открытые линии) с фильтрами `?channel=all\|voice\|wa\|ig&status=&q=`, счётчиками `counts` и `need_operator_count`; для `topmd_support` — PII Masking и только клиники с `support_access = true` | implemented (CRM-8) |
+| `GET` | `/api/dialogs/{id}/messages` | `clinic_operator`, `clinic_admin`, `topmd_support` | Детали диалога и история сообщений (`messages` по `created_at ASC`); `404` для чужой клиники; PII Masking для `topmd_support` | implemented (CRM-8) |
+| `POST` | `/api/dialogs/{id}/takeover` | `clinic_operator`, `clinic_admin` | Перехват диалога у AI-бота: вызывает `OmnichannelClient.PauseBot`, переводит статус в `need_operator`, пишет событие `Перехват диалога у бота` в `lead_events` (в `pgx.Tx`) и шлёт SSE `dialog.state_changed` (+ `lead.updated`) | implemented (CRM-8) |
+| `POST` | `/api/dialogs/{id}/messages` | `clinic_operator`, `clinic_admin` | Отправка ответа оператора через `OmnichannelClient.SendMessage`, сохранение в `messages` (`sender_type = 'operator'`), обновление `last_message`/`last_message_at` и SSE `dialog.message` (`409` если диалог `closed`) | implemented (CRM-8) |
+| `POST` | `/api/dialogs/{id}/release` | `clinic_operator`, `clinic_admin` | Возврат диалога боту (`{"action":"bot"}` → `ResumeBot`, `state = 'bot'`) или закрытие (`{"action":"close"}` → `state = 'closed'`) с записью в `lead_events` и SSE `dialog.state_changed` | implemented (CRM-8) |
 
 ### 2.1. Контракт Auth API
 
@@ -247,7 +252,64 @@
     - `503 Service Unavailable` — 1С недоступна или прогрев кэша (`warming: true`, `code: "warming"`, `retry_allowed: true`).
     - `504 Gateway Timeout` — таймаут/обрыв при `Book`, исход неопределён (`code: "book_timeout_uncertain"`, `retry_allowed: false`).
 
-### 2.5. Контракт Задач, Проектов и Аналитики (CRM-9)
+### 2.5. Контракт Dialogs API (`/api/dialogs/*`)
+
+- **`GET /api/dialogs?channel=all|voice|wa|ig&status=all|bot|need_operator|night_callback|closed_by_bot|closed&q=`**
+  - Для `clinic_operator`/`clinic_admin` `organization_id` берётся строго из JWT (query-параметр игнорируется).
+  - Для `topmd_support` допускается `?organization_id=<org>` (только `support_access = true`, иначе `403`); контакты, `external_chat_id` (`<channel>:••••`), `last_message` и `lead_need` маскируются (`pii_masked: true`), поиск `q` ограничен не-PII полями.
+  - `topmd_team` → `403 Forbidden`.
+  - Response `200 OK`:
+    ```json
+    {
+      "items": [
+        {
+          "id": "00000000-0000-4000-8000-000000000601",
+          "organization_id": "rakhat",
+          "contact_id": "00000000-0000-4000-8000-000000000303",
+          "lead_id": "00000000-0000-4000-8000-000000000403",
+          "lead_code": "L-1039",
+          "lead_status": "new",
+          "lead_need": "Консультация дерматолога в субботу (Абая — Манаса)",
+          "channel": "ig",
+          "external_chat_id": "ig:@aru_k",
+          "state": "bot",
+          "last_message": "Давайте на 11:30, пожалуйста.",
+          "last_message_at": "2026-12-06T08:10:00Z",
+          "contact": { "...": "ContactDTO" }
+        }
+      ],
+      "counts": {
+        "total": 4,
+        "bot": 1,
+        "need_operator": 1,
+        "night_callback": 1,
+        "closed_by_bot": 1,
+        "closed": 0
+      },
+      "need_operator_count": 1
+    }
+    ```
+
+- **`GET /api/dialogs/{id}/messages`**
+  - Response `200 OK`: `{"dialog": DialogItemDTO, "messages": [{"id", "dialog_id", "sender_type": "patient"|"bot"|"operator", "sender_id", "body", "created_at"}]}`.
+  - Errors: `400 Bad Request` (невалидный UUID), `403 Forbidden`, `404 Not Found` (включая чужую клинику).
+
+- **`POST /api/dialogs/{id}/takeover`** (только `clinic_operator`, `clinic_admin`)
+  - Request (опционально): `{"reason": "Оператор подключился из CRM"}`.
+  - Поведение: вызывает `OmnichannelClient.PauseBot` до транзакции БД, затем в одной `pgx.Tx` переводит `dialogs.state = 'need_operator'`, обновляет `leads.updated_at` и пишет событие `Перехват диалога у бота` в `lead_events`, после коммита шлёт SSE `dialog.state_changed` (и `lead.updated`).
+  - Response `200 OK`: `{"dialog": DialogItemDTO, "previous_state": "bot", "bot_paused": true, "paused_at": "..."}`.
+
+- **`POST /api/dialogs/{id}/messages`** (только `clinic_operator`, `clinic_admin`)
+  - Request: `{"body": "Здравствуйте! Записали вас на субботу в 11:30."}` (также принимается алиас `text`, 1…4000 символов).
+  - Поведение: проверяет что диалог не `closed` (иначе `409 Conflict`, `code: "dialog_closed"`), отправляет сообщение через `OmnichannelClient.SendMessage`, затем в `pgx.Tx` сохраняет в `messages` (`sender_type = 'operator'`), обновляет `dialogs.last_message`/`last_message_at` и шлёт SSE `dialog.message`.
+  - Response `201 Created`: `{"dialog": DialogItemDTO, "message": DialogMessageDTO, "external_message_id": "..."}`.
+
+- **`POST /api/dialogs/{id}/release`** (только `clinic_operator`, `clinic_admin`)
+  - Request (опционально): `{"action": "bot" | "close", "reason": "..."}` (по умолчанию `"close"`).
+  - Поведение: при `action = "bot"` вызывает `OmnichannelClient.ResumeBot` и переводит в `state = 'bot'`; при `action = "close"` переводит в `state = 'closed'`. В одной `pgx.Tx` обновляет статус и пишет событие `Возврат диалога боту` / `Закрытие диалога` в `lead_events`, затем шлёт SSE `dialog.state_changed`.
+  - Response `200 OK`: `{"dialog": DialogItemDTO, "previous_state": "need_operator", "action": "bot", "bot_paused": false}`.
+
+### 2.6. Контракт Задач, Проектов и Аналитики (CRM-9)
 
 - **Видимость задач** (`organization_id` всегда из контекста, кроме валидируемого `organization_id` у `topmd_team`):
 
@@ -327,8 +389,16 @@
   - Таймаут или обрыв соединения на `POST /api/site/book` → `ErrBookTimeoutUncertain` (в CRM → `504 Gateway Timeout`, `retry_allowed: false`); **автоматический ретрай строго запрещён**, так как запрос мог уже дойти до 1С. Редиректы на `HTTPClient` отключены (`http.ErrUseLastResponse`).
 
 ### 3.2. Омниканал (`omnichannel_topmd`)
-- Каналы: WhatsApp (`wa`), Instagram (`ig`).
-- Контракты заполняются при реализации адаптера.
+- **Адаптер:** `OmnichannelClient` (`backend/internal/adapters/omnichannel/`).
+- **Каналы:** WhatsApp (`wa`), Instagram (`ig`), голос (`voice`).
+- **Режимы (`CRM_SOURCE`):**
+  - `fixtures` (`NewFixturesClient`) — потокобезопасная in-memory эмуляция `PauseBot`, `ResumeBot` и `SendMessage` без внешних сетевых вызовов (`external_message_id`: `omni-fix-<N>`).
+  - `http` (`NewHTTPClient`) — реальные HTTP-вызовы к `OMNICHANNEL_URL` с заголовками `X-Api-Key` (из `OMNICHANNEL_API_KEY`, никогда не логируется) и `X-Organization-Id`, редиректы отключены. Если `OMNICHANNEL_URL` не задан, используется `UnconfiguredClient` (`501 integration_not_configured`).
+- **Исходящие HTTP-контракты `CRM → omnichannel_topmd`:**
+  - `POST /api/bot/pause` (`PauseBot`): `{"organization_id", "channel", "external_chat_id", "operator_id", "operator_name", "reason"}` → `{"ok": true, "external_chat_id", "bot_paused": true, "paused_at"}`.
+  - `POST /api/bot/resume` (`ResumeBot`): `{"organization_id", "channel", "external_chat_id", "operator_id", "operator_name", "reason"}` → `{"ok": true, "external_chat_id", "bot_paused": false, "resumed_at"}`.
+  - `POST /api/messages/send` (`SendMessage`): `{"organization_id", "channel", "external_chat_id", "text", "operator_id", "operator_name"}` → `{"ok": true, "external_message_id", "external_chat_id", "sent_at"}`.
+- **Маппинг ошибок:** `400` → `400 validation_error`, `401/403` → `502 omnichannel_unauthorized`, `5xx`/сеть → `503 omnichannel_unavailable` (`retry_allowed: true`), не настроено → `501 integration_not_configured`.
 
 ### 3.3. Телефония (`Binotel` / `HubTalk`)
 - Канал: голос (`voice`).

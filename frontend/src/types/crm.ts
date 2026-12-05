@@ -312,6 +312,140 @@ export interface BookLeadResult {
   audit_log: AuditLogDTO;
 }
 
+export type DialogState =
+  | "bot"
+  | "need_operator"
+  | "night_callback"
+  | "closed_by_bot"
+  | "closed";
+
+export type DialogStateFilter = "all" | DialogState;
+
+export interface DialogStateConfig {
+  id: DialogState;
+  label: string;
+  hot: boolean;
+  bg: string;
+  fg: string;
+  border: string;
+}
+
+export const DIALOG_STATES: readonly DialogStateConfig[] = [
+  {
+    id: "need_operator",
+    label: "Нужен оператор",
+    hot: true,
+    bg: "#FEECEC",
+    fg: "#B42323",
+    border: "#F5C2C2",
+  },
+  {
+    id: "night_callback",
+    label: "Ночной перезвон",
+    hot: true,
+    bg: "#FEF2F2",
+    fg: "#B42323",
+    border: "#FECACA",
+  },
+  {
+    id: "bot",
+    label: "Бот отвечает",
+    hot: false,
+    bg: "#EBF3FE",
+    fg: "#16539A",
+    border: "#BFDBFE",
+  },
+  {
+    id: "closed_by_bot",
+    label: "Закрыт ботом",
+    hot: false,
+    bg: "#E6F5ED",
+    fg: "#156B3B",
+    border: "#BBF7D0",
+  },
+  {
+    id: "closed",
+    label: "Закрыт",
+    hot: false,
+    bg: "#EEF1F4",
+    fg: "#5A6876",
+    border: "#DCE3EA",
+  },
+] as const;
+
+export const DIALOG_STATE_BY_ID: Record<DialogState, DialogStateConfig> = {
+  need_operator: DIALOG_STATES[0],
+  night_callback: DIALOG_STATES[1],
+  bot: DIALOG_STATES[2],
+  closed_by_bot: DIALOG_STATES[3],
+  closed: DIALOG_STATES[4],
+};
+
+export interface DialogDTO {
+  id: string;
+  organization_id: string;
+  contact_id: string;
+  lead_id?: string;
+  lead_code?: string;
+  lead_status?: LeadStageId | string;
+  lead_need?: string;
+  channel: LeadChannelId;
+  external_chat_id: string;
+  state: DialogState;
+  last_message: string;
+  last_message_at: string;
+  contact: ContactDTO;
+}
+
+export interface DialogMessageDTO {
+  id: string;
+  dialog_id: string;
+  sender_type: "patient" | "bot" | "operator";
+  sender_id?: string;
+  body: string;
+  created_at: string;
+}
+
+export interface DialogCounts {
+  total: number;
+  bot: number;
+  need_operator: number;
+  night_callback: number;
+  closed_by_bot: number;
+  closed: number;
+}
+
+export interface DialogListResponse {
+  items: DialogDTO[];
+  counts: DialogCounts;
+  need_operator_count: number;
+}
+
+export interface DialogMessagesResponse {
+  dialog: DialogDTO;
+  messages: DialogMessageDTO[];
+}
+
+export interface TakeoverDialogResult {
+  dialog: DialogDTO;
+  previous_state: DialogState;
+  bot_paused: boolean;
+  paused_at: string;
+}
+
+export interface SendDialogMessageResult {
+  dialog: DialogDTO;
+  message: DialogMessageDTO;
+  external_message_id?: string;
+}
+
+export interface ReleaseDialogResult {
+  dialog: DialogDTO;
+  previous_state: DialogState;
+  action: "bot" | "close";
+  bot_paused: boolean;
+}
+
 export type NavSectionId =
   | "leads"
   | "dialogs"

@@ -17,19 +17,10 @@ interface SectionInfo {
   items: string[];
 }
 
-const SECTION_COPY: Record<Exclude<NavSectionId, "leads">, SectionInfo> = {
-  dialogs: {
-    title: "Диалоги (Открытые линии)",
-    stageBadge: "В работе · CRM-7",
-    isV2: false,
-    description:
-      "Единая лента обращений из WhatsApp, Instagram и голосового бота с реалтайм-обновлением (SSE) и перехватом диалога у ИИ-агента.",
-    items: [
-      "Статусы диалогов: бот, нужен оператор, ночной перезвон, закрыт ботом",
-      "Перехват диалога оператором в один клик и отправка ответа пациенту",
-      "Привязка диалога к карточке заявки и склейка повторов",
-    ],
-  },
+const SECTION_COPY: Record<
+  Exclude<NavSectionId, "leads" | "dialogs">,
+  SectionInfo
+> = {
   contacts: {
     title: "Контакты",
     stageBadge: "В работе · CRM-8",
@@ -120,7 +111,7 @@ const SECTION_COPY: Record<Exclude<NavSectionId, "leads">, SectionInfo> = {
 };
 
 interface PlaceholderSectionProps {
-  section: Exclude<NavSectionId, "leads">;
+  section: Exclude<NavSectionId, "leads" | "dialogs">;
   onBackToLeads?: () => void;
   canViewLeads?: boolean;
 }

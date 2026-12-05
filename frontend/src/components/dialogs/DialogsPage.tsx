@@ -1,0 +1,871 @@
+import {
+  AlertCircle,
+  Bot,
+  CheckCircle2,
+  ExternalLink,
+  Hand,
+  Loader2,
+  MessageSquare,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  Shield,
+  User,
+  XCircle,
+} from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
+import { LeadDrawer } from "@/components/leads/LeadDrawer";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Textarea } from "@/components/ui/input";
+import {
+  ApiError,
+  getDialogMessages,
+  listDialogs,
+  releaseDialog,
+  sendDialogMessage,
+  takeoverDialog,
+} from "@/lib/api";
+import { displayOrDash, formatDateTime, formatShortTime } from "@/lib/format";
+import { cn } from "@/lib/utils";
+import {
+  CHANNEL_FILTERS,
+  CHANNELS,
+  DIALOG_STATE_BY_ID,
+  STAGE_BY_ID,
+  type ChannelFilter,
+  type DialogCounts,
+  type DialogDTO,
+  type DialogMessageDTO,
+  type DialogStateFilter,
+  type LeadStageId,
+  type UserProfile,
+} from "@/types/crm";
+
+interface DialogsPageProps {
+  user: UserProfile;
+  searchQuery: string;
+  onBadgesSync: (needOperatorCount: number) => void;
+  realtimeTick?: number;
+  lastUpdatedDialogId?: string | null;
+}
+
+const STATE_FILTERS: readonly { id: DialogStateFilter; label: string }[] = [
+  { id: "all", label: "Все" },
+  { id: "need_operator", label: "Нужен оператор" },
+  { id: "night_callback", label: "Ночной перезвон" },
+  { id: "bot", label: "Бот" },
+  { id: "closed_by_bot", label: "Закрыт ботом" },
+  { id: "closed", label: "Закрытые" },
+] as const;
+
+export function DialogsPage({
+  user,
+  searchQuery,
+  onBadgesSync,
+  realtimeTick = 0,
+  lastUpdatedDialogId = null,
+}: DialogsPageProps) {
+  const [channelFilter, setChannelFilter] = useState<ChannelFilter>("all");
+  const [stateFilter, setStateFilter] = useState<DialogStateFilter>("all");
+  const [dialogs, setDialogs] = useState<DialogDTO[]>([]);
+  const [counts, setCounts] = useState<DialogCounts | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [selectedDialogId, setSelectedDialogId] = useState<string | null>(null);
+  const [activeDialog, setActiveDialog] = useState<DialogDTO | null>(null);
+  const [messages, setMessages] = useState<DialogMessageDTO[]>([]);
+  const [messagesLoading, setMessagesLoading] = useState(false);
+  const [messagesError, setMessagesError] = useState<string | null>(null);
+
+  const [draft, setDraft] = useState("");
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [drawerLeadId, setDrawerLeadId] = useState<string | null>(null);
+
+  const canViewDialogs = user.role !== "topmd_team";
+  const canMutate =
+    user.role === "clinic_operator" || user.role === "clinic_admin";
+  const isSupport = user.role === "topmd_support";
+
+  const [debouncedQuery, setDebouncedQuery] = useState(searchQuery);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQuery(searchQuery), 180);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  const listReqSeq = useRef(0);
+  const msgReqSeq = useRef(0);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  const fetchDialogsList = useCallback(async () => {
+    if (!canViewDialogs) {
+      setLoading(false);
+      return;
+    }
+
+    const seq = ++listReqSeq.current;
+    setLoading(true);
+    setError(null);
+
+    try {
+      const data = await listDialogs({
+        channel: channelFilter,
+        status: stateFilter,
+        q: debouncedQuery,
+      });
+      if (seq !== listReqSeq.current) return;
+
+      const items = data.items ?? [];
+      setDialogs(items);
+      setCounts(data.counts);
+
+      if (
+        channelFilter === "all" &&
+        stateFilter === "all" &&
+        !debouncedQuery.trim()
+      ) {
+        onBadgesSync(data.need_operator_count ?? data.counts?.need_operator ?? 0);
+      }
+
+      setSelectedDialogId((prev) => {
+        if (prev && items.some((d) => d.id === prev)) {
+          return prev;
+        }
+        return items[0]?.id ?? null;
+      });
+    } catch (err) {
+      if (seq !== listReqSeq.current) return;
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Не удалось загрузить список диалогов",
+      );
+    } finally {
+      if (seq === listReqSeq.current) {
+        setLoading(false);
+      }
+    }
+  }, [
+    canViewDialogs,
+    channelFilter,
+    stateFilter,
+    debouncedQuery,
+    onBadgesSync,
+  ]);
+
+  const fetchMessages = useCallback(
+    async (dialogId: string) => {
+      const seq = ++msgReqSeq.current;
+      setMessagesLoading(true);
+      setMessagesError(null);
+
+      try {
+        const res = await getDialogMessages(dialogId);
+        if (seq !== msgReqSeq.current) return;
+        setActiveDialog(res.dialog);
+        setMessages(res.messages ?? []);
+      } catch (err) {
+        if (seq !== msgReqSeq.current) return;
+        setMessagesError(
+          err instanceof ApiError
+            ? err.message
+            : "Не удалось загрузить историю сообщений",
+        );
+      } finally {
+        if (seq === msgReqSeq.current) {
+          setMessagesLoading(false);
+        }
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    void fetchDialogsList();
+  }, [fetchDialogsList]);
+
+  useEffect(() => {
+    if (!selectedDialogId) {
+      setActiveDialog(null);
+      setMessages([]);
+      return;
+    }
+    setNotice(null);
+    void fetchMessages(selectedDialogId);
+  }, [selectedDialogId, fetchMessages]);
+
+  // Refresh list & open thread on incoming SSE dialog events.
+  useEffect(() => {
+    if (realtimeTick <= 0) return;
+    void fetchDialogsList();
+    if (
+      selectedDialogId &&
+      (!lastUpdatedDialogId || lastUpdatedDialogId === selectedDialogId)
+    ) {
+      void fetchMessages(selectedDialogId);
+    }
+  }, [
+    realtimeTick,
+    lastUpdatedDialogId,
+    selectedDialogId,
+    fetchDialogsList,
+    fetchMessages,
+  ]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView?.({ behavior: "smooth" });
+  }, [messages.length, selectedDialogId]);
+
+  const syncNeedOperatorBadgeFromServer = useCallback(async () => {
+    try {
+      const all = await listDialogs();
+      onBadgesSync(all.need_operator_count ?? all.counts?.need_operator ?? 0);
+    } catch {
+      // ignore background badge refresh errors
+    }
+  }, [onBadgesSync]);
+
+  const handleTakeover = async () => {
+    if (!activeDialog || !canMutate) return;
+    setActionBusy("takeover");
+    setMessagesError(null);
+    setNotice(null);
+
+    try {
+      const res = await takeoverDialog(activeDialog.id);
+      setActiveDialog(res.dialog);
+      setDialogs((prev) =>
+        prev.map((d) => (d.id === res.dialog.id ? res.dialog : d)),
+      );
+      setNotice(
+        "Диалог перехвачен у AI-бота — бот на паузе, можно отвечать пациенту.",
+      );
+      await Promise.all([
+        fetchDialogsList(),
+        syncNeedOperatorBadgeFromServer(),
+      ]);
+    } catch (err) {
+      setMessagesError(
+        err instanceof ApiError
+          ? err.message
+          : "Не удалось перехватить диалог у бота",
+      );
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleRelease = async (action: "bot" | "close") => {
+    if (!activeDialog || !canMutate) return;
+    setActionBusy(`release-${action}`);
+    setMessagesError(null);
+    setNotice(null);
+
+    try {
+      const res = await releaseDialog(activeDialog.id, action);
+      setActiveDialog(res.dialog);
+      setDialogs((prev) =>
+        prev.map((d) => (d.id === res.dialog.id ? res.dialog : d)),
+      );
+      setNotice(
+        action === "bot"
+          ? "Диалог возвращён AI-боту."
+          : "Диалог закрыт оператором.",
+      );
+      await Promise.all([
+        fetchDialogsList(),
+        syncNeedOperatorBadgeFromServer(),
+      ]);
+    } catch (err) {
+      setMessagesError(
+        err instanceof ApiError
+          ? err.message
+          : "Не удалось обновить статус диалога",
+      );
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const submitMessage = async () => {
+    if (!activeDialog || !canMutate) return;
+    const body = draft.trim();
+    if (!body) return;
+
+    setActionBusy("send");
+    setMessagesError(null);
+    setNotice(null);
+
+    try {
+      const res = await sendDialogMessage(activeDialog.id, body);
+      setDraft("");
+      setActiveDialog(res.dialog);
+      setMessages((prev) =>
+        prev.some((m) => m.id === res.message.id)
+          ? prev
+          : [...prev, res.message],
+      );
+      setDialogs((prev) => {
+        const updated = prev.map((d) =>
+          d.id === res.dialog.id ? res.dialog : d,
+        );
+        return updated.sort(
+          (a, b) =>
+            new Date(b.last_message_at).getTime() -
+            new Date(a.last_message_at).getTime(),
+        );
+      });
+    } catch (err) {
+      setMessagesError(
+        err instanceof ApiError ? err.message : "Не удалось отправить сообщение",
+      );
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleSendForm = (e: FormEvent) => {
+    e.preventDefault();
+    void submitMessage();
+  };
+
+  const handleTextareaKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void submitMessage();
+    }
+  };
+
+  if (!canViewDialogs) {
+    return (
+      <div className="flex-1 overflow-y-auto p-6">
+        <Card className="mx-auto max-w-xl">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Shield className="h-4 w-4 text-[#1769C2]" />
+              Диалоги пациентов недоступны для роли «Команда TopMD»
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-sm text-[#5A6876]">
+            В соответствии с требованиями локальности и защиты персональных
+            данных (РК) переписка с пациентами клиник изолирована от
+            внутреннего контура TopMD.
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  const activeStateCfg = activeDialog
+    ? DIALOG_STATE_BY_ID[activeDialog.state]
+    : null;
+  const activeChannelCfg = activeDialog
+    ? CHANNELS[activeDialog.channel]
+    : null;
+  const activeLeadStageCfg =
+    activeDialog?.lead_status &&
+    activeDialog.lead_status in STAGE_BY_ID
+      ? STAGE_BY_ID[activeDialog.lead_status as LeadStageId]
+      : null;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {/* Top Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DCE3EA] bg-white px-5 py-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <h1 className="text-[16px] font-semibold text-[#1B2733]">
+              Диалоги — открытые линии
+            </h1>
+            {counts && (
+              <span className="rounded-full bg-[#EEF2F6] px-2 py-0.5 text-xs font-medium text-[#5A6876]">
+                {counts.total}
+              </span>
+            )}
+          </div>
+
+          <div
+            role="group"
+            aria-label="Фильтр по каналам"
+            className="flex items-center gap-1"
+          >
+            {CHANNEL_FILTERS.map((ch) => {
+              const active = channelFilter === ch.id;
+              return (
+                <button
+                  key={ch.id}
+                  type="button"
+                  onClick={() => setChannelFilter(ch.id)}
+                  className={cn(
+                    "cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium transition-colors",
+                    active
+                      ? "bg-[#1769C2] text-white"
+                      : "bg-[#EEF2F6] text-[#33414E] hover:bg-[#DCE3EA]",
+                  )}
+                >
+                  {ch.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {counts && counts.need_operator > 0 && (
+            <span
+              data-testid="dialogs-urgent-counter"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#F5C2C2] bg-[#FEECEC] px-2.5 py-1 text-xs font-semibold text-[#B42323]"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-[#D93636]" />
+              Нужен оператор: {counts.need_operator}
+            </span>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void fetchDialogsList()}
+            disabled={loading}
+          >
+            <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
+            Обновить
+          </Button>
+        </div>
+      </div>
+
+      {/* Status filter strip */}
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-[#E6EBF0] bg-[#F8FAFC] px-5 py-2">
+        {STATE_FILTERS.map((st) => {
+          const active = stateFilter === st.id;
+          return (
+            <button
+              key={st.id}
+              type="button"
+              onClick={() => setStateFilter(st.id)}
+              className={cn(
+                "cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                active
+                  ? "bg-[#0E2A3E] text-white"
+                  : "text-[#5A6876] hover:bg-[#E6EBF0] hover:text-[#1B2733]",
+              )}
+            >
+              {st.label}
+            </button>
+          );
+        })}
+
+        {isSupport && (
+          <div className="ml-auto inline-flex items-center gap-1.5 rounded-md border border-[#FDE68A] bg-[#FEF9E7] px-2.5 py-1 text-xs text-[#92400E]">
+            <Shield className="h-3.5 w-3.5" />
+            Режим поддержки (PII Masking, только чтение)
+          </div>
+        )}
+      </div>
+
+      {error && (
+        <div className="flex items-center gap-2 border-b border-[#F5C2C2] bg-[#FEECEC] px-5 py-2 text-xs text-[#B42323]">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {/* Two-pane main workspace */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Left: Dialog List */}
+        <aside
+          aria-label="Список диалогов"
+          data-testid="dialogs-list"
+          className="flex w-[360px] shrink-0 flex-col border-r border-[#DCE3EA] bg-white"
+        >
+          <div className="flex-1 overflow-y-auto divide-y divide-[#E6EBF0]">
+            {loading && dialogs.length === 0 ? (
+              <div className="flex items-center justify-center py-12 text-xs text-[#5A6876]">
+                <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#1769C2]" />
+                Загружаем диалоги...
+              </div>
+            ) : dialogs.length === 0 ? (
+              <div className="px-5 py-12 text-center text-sm text-[#5A6876]">
+                <MessageSquare className="mx-auto mb-2 h-7 w-7 text-[#8B98A6]" />
+                Диалогов по текущим фильтрам нет
+              </div>
+            ) : (
+              dialogs.map((dlg) => {
+                const ch = CHANNELS[dlg.channel];
+                const st = DIALOG_STATE_BY_ID[dlg.state];
+                const isSelected = dlg.id === selectedDialogId;
+                const contactHandle =
+                  dlg.contact.ig_username || dlg.contact.phone || dlg.external_chat_id;
+
+                return (
+                  <button
+                    key={dlg.id}
+                    type="button"
+                    data-testid={`dialog-item-${dlg.id}`}
+                    data-dialog-state={dlg.state}
+                    onClick={() => setSelectedDialogId(dlg.id)}
+                    className={cn(
+                      "w-full cursor-pointer border-l-[3px] px-4 py-3 text-left transition-colors",
+                      isSelected
+                        ? "border-l-[#1769C2] bg-[#EBF3FE]/70"
+                        : st.hot
+                          ? "border-l-[#D93636] bg-[#FEF2F2]/55 hover:bg-[#FEECEC]/70"
+                          : "border-l-transparent bg-white hover:bg-[#F8FAFC]",
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="truncate text-[13.5px] font-semibold text-[#1B2733]">
+                          {dlg.contact.display_name}
+                        </div>
+                        <div className="truncate text-[11.5px] text-[#5A6876]">
+                          {displayOrDash(contactHandle)}
+                        </div>
+                      </div>
+                      <span className="shrink-0 text-[11px] text-[#5A6876]">
+                        {formatShortTime(dlg.last_message_at)}
+                      </span>
+                    </div>
+
+                    <p className="mt-1.5 line-clamp-2 text-xs leading-snug text-[#33414E]">
+                      {displayOrDash(dlg.last_message)}
+                    </p>
+
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      <span
+                        className="inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium"
+                        style={{ backgroundColor: ch.bg, color: ch.fg }}
+                      >
+                        {ch.label}
+                      </span>
+                      <span
+                        className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-medium"
+                        style={{
+                          backgroundColor: st.bg,
+                          color: st.fg,
+                          borderColor: st.border,
+                        }}
+                      >
+                        {st.hot && (
+                          <span className="h-1.5 w-1.5 rounded-full bg-[#D93636]" />
+                        )}
+                        {st.label}
+                      </span>
+                      {dlg.lead_code && (
+                        <span className="ml-auto rounded bg-[#EEF2F6] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[#33414E]">
+                          {dlg.lead_code}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </aside>
+
+        {/* Right: Active Chat Panel */}
+        <section
+          aria-label="Окно диалога"
+          data-testid="dialog-chat-panel"
+          className="flex min-w-0 flex-1 flex-col bg-[#EEF2F6]"
+        >
+          {!activeDialog ? (
+            <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-sm text-[#5A6876]">
+              <MessageSquare className="mb-2 h-8 w-8 text-[#8B98A6]" />
+              Выберите диалог в списке слева, чтобы просмотреть переписку или
+              перехватить чат у AI-бота.
+            </div>
+          ) : (
+            <>
+              {/* Chat Header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DCE3EA] bg-white px-5 py-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="truncate text-[15px] font-semibold text-[#1B2733]">
+                      {activeDialog.contact.display_name}
+                    </h2>
+                    {activeChannelCfg && (
+                      <span
+                        className="inline-flex items-center rounded px-2 py-0.5 text-[11px] font-medium"
+                        style={{
+                          backgroundColor: activeChannelCfg.bg,
+                          color: activeChannelCfg.fg,
+                        }}
+                      >
+                        {activeChannelCfg.label}
+                      </span>
+                    )}
+                    {activeStateCfg && (
+                      <span
+                        data-testid="active-dialog-state"
+                        className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold"
+                        style={{
+                          backgroundColor: activeStateCfg.bg,
+                          color: activeStateCfg.fg,
+                          borderColor: activeStateCfg.border,
+                        }}
+                      >
+                        {activeStateCfg.hot && (
+                          <span className="h-1.5 w-1.5 rounded-full bg-[#D93636]" />
+                        )}
+                        {activeStateCfg.label}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-[#5A6876]">
+                    <span>
+                      {displayOrDash(
+                        activeDialog.contact.ig_username ||
+                          activeDialog.contact.phone ||
+                          activeDialog.external_chat_id,
+                      )}
+                    </span>
+                    {activeDialog.contact.last_filial && (
+                      <span>Филиал: {activeDialog.contact.last_filial}</span>
+                    )}
+                    {activeDialog.lead_id && activeDialog.lead_code && (
+                      <button
+                        type="button"
+                        data-testid="open-linked-lead"
+                        onClick={() => setDrawerLeadId(activeDialog.lead_id!)}
+                        className="inline-flex cursor-pointer items-center gap-1 font-medium text-[#1769C2] hover:underline"
+                      >
+                        <span>Заявка {activeDialog.lead_code}</span>
+                        {activeLeadStageCfg && (
+                          <Badge
+                            variant="neutral"
+                            className="px-1.5 py-0 text-[10px]"
+                          >
+                            {activeLeadStageCfg.shortLabel}
+                          </Badge>
+                        )}
+                        <ExternalLink className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Handoff Action Buttons */}
+                {canMutate && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {activeDialog.state !== "need_operator" && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        data-testid="btn-takeover-dialog"
+                        onClick={() => void handleTakeover()}
+                        disabled={actionBusy !== null}
+                      >
+                        {actionBusy === "takeover" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Hand className="h-3.5 w-3.5" />
+                        )}
+                        Взять диалог у бота
+                      </Button>
+                    )}
+
+                    {activeDialog.state === "need_operator" && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="btn-release-bot"
+                        onClick={() => void handleRelease("bot")}
+                        disabled={actionBusy !== null}
+                      >
+                        {actionBusy === "release-bot" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RotateCcw className="h-3.5 w-3.5" />
+                        )}
+                        Вернуть боту
+                      </Button>
+                    )}
+
+                    {activeDialog.state !== "closed" && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="btn-close-dialog"
+                        onClick={() => void handleRelease("close")}
+                        disabled={actionBusy !== null}
+                      >
+                        {actionBusy === "release-close" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <XCircle className="h-3.5 w-3.5" />
+                        )}
+                        Закрыть диалог
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Status banners */}
+              {notice && (
+                <div
+                  role="status"
+                  className="flex items-center gap-2 border-b border-[#BBF7D0] bg-[#E6F5ED] px-5 py-2 text-xs text-[#156B3B]"
+                >
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <span>{notice}</span>
+                </div>
+              )}
+
+              {messagesError && (
+                <div className="flex items-center gap-2 border-b border-[#F5C2C2] bg-[#FEECEC] px-5 py-2 text-xs text-[#B42323]">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{messagesError}</span>
+                </div>
+              )}
+
+              {/* Message Feed */}
+              <div
+                data-testid="dialog-messages-feed"
+                className="flex-1 space-y-3 overflow-y-auto px-5 py-4"
+              >
+                {messagesLoading && messages.length === 0 ? (
+                  <div className="flex items-center justify-center py-10 text-xs text-[#5A6876]">
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#1769C2]" />
+                    Загружаем сообщения...
+                  </div>
+                ) : messages.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-[#5A6876]">
+                    Сообщений в этом диалоге пока нет.
+                  </div>
+                ) : (
+                  messages.map((msg) => {
+                    const isOperator = msg.sender_type === "operator";
+                    const isBot = msg.sender_type === "bot";
+
+                    return (
+                      <div
+                        key={msg.id}
+                        data-testid={`dialog-message-${msg.sender_type}`}
+                        className={cn(
+                          "flex flex-col",
+                          isOperator || isBot ? "items-end" : "items-start",
+                        )}
+                      >
+                        <div className="mb-1 flex items-center gap-1.5 text-[11px] text-[#5A6876]">
+                          {isBot && <Bot className="h-3 w-3 text-[#16539A]" />}
+                          {isOperator && (
+                            <User className="h-3 w-3 text-[#1769C2]" />
+                          )}
+                          <span className="font-medium">
+                            {isOperator
+                              ? "Оператор"
+                              : isBot
+                                ? "AI-бот"
+                                : "Пациент"}
+                          </span>
+                          <span>· {formatDateTime(msg.created_at)}</span>
+                        </div>
+
+                        <div
+                          className={cn(
+                            "max-w-[78%] whitespace-pre-wrap rounded-xl px-3.5 py-2.5 text-[13.5px] leading-relaxed shadow-2xs",
+                            isOperator
+                              ? "rounded-tr-xs bg-[#1769C2] text-white"
+                              : isBot
+                                ? "rounded-tr-xs border border-[#CBD5E1] bg-[#F8FAFC] text-[#1B2733]"
+                                : "rounded-tl-xs border border-[#DCE3EA] bg-white text-[#1B2733]",
+                          )}
+                        >
+                          {msg.body}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+                <div ref={messagesEndRef} />
+              </div>
+
+              {/* Composer */}
+              {canMutate && (
+                <div className="border-t border-[#DCE3EA] bg-white px-5 py-3">
+                  {activeDialog.state === "bot" && (
+                    <div className="mb-2 flex items-center justify-between gap-2 rounded-md border border-[#BFDBFE] bg-[#EBF3FE] px-3 py-1.5 text-xs text-[#16539A]">
+                      <span>
+                        Сейчас диалог ведёт AI-бот. Нажмите «Взять диалог у
+                        бота», чтобы поставить бота на паузу перед ответом.
+                      </span>
+                    </div>
+                  )}
+
+                  {activeDialog.state === "closed" ? (
+                    <div className="flex items-center justify-between gap-2 rounded-md border border-[#DCE3EA] bg-[#F8FAFC] px-3 py-2 text-xs text-[#5A6876]">
+                      <span>
+                        Диалог закрыт. Чтобы продолжить переписку, нажмите
+                        «Взять диалог у бота».
+                      </span>
+                    </div>
+                  ) : (
+                    <form
+                      onSubmit={handleSendForm}
+                      className="flex items-end gap-2.5"
+                    >
+                      <Textarea
+                        aria-label="Ответ пациенту"
+                        data-testid="dialog-message-input"
+                        rows={2}
+                        placeholder="Напишите ответ пациенту… (Enter — отправить, Shift+Enter — перенос)"
+                        value={draft}
+                        onChange={(e) => setDraft(e.target.value)}
+                        onKeyDown={handleTextareaKeyDown}
+                        disabled={actionBusy === "send"}
+                        className="min-h-[44px] flex-1 resize-none"
+                      />
+                      <Button
+                        type="submit"
+                        data-testid="btn-send-message"
+                        disabled={!draft.trim() || actionBusy !== null}
+                      >
+                        {actionBusy === "send" ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Send className="h-4 w-4" />
+                        )}
+                        Отправить
+                      </Button>
+                    </form>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      </div>
+
+      {/* Linked Lead Drawer (reused from Leads module) */}
+      <LeadDrawer
+        leadId={drawerLeadId}
+        organizationId={
+          isSupport ? activeDialog?.organization_id : undefined
+        }
+        user={user}
+        onClose={() => setDrawerLeadId(null)}
+        onLeadUpdated={() => {
+          void fetchDialogsList();
+          if (selectedDialogId) {
+            void fetchMessages(selectedDialogId);
+          }
+        }}
+      />
+    </div>
+  );
+}

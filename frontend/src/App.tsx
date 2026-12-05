@@ -1,6 +1,7 @@
 import { Bell, Loader2, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { LoginPage } from "@/components/auth/LoginPage";
+import { DialogsPage } from "@/components/dialogs/DialogsPage";
 import { AppShell } from "@/components/layout/AppShell";
 import { AnalyticsPage } from "@/components/analytics/AnalyticsPage";
 import { LeadsPage } from "@/components/leads/LeadsPage";
@@ -47,6 +48,10 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState("");
   const [realtimeTick, setRealtimeTick] = useState(0);
   const [lastUpdatedLeadId, setLastUpdatedLeadId] = useState<string | null>(
+    null,
+  );
+  const [dialogRealtimeTick, setDialogRealtimeTick] = useState(0);
+  const [lastUpdatedDialogId, setLastUpdatedDialogId] = useState<string | null>(
     null,
   );
   const [liveToasts, setLiveToasts] = useState<LiveToast[]>([]);
@@ -117,13 +122,15 @@ export function App() {
         : 0;
 
     const needOperatorDialogs =
-      dialogsCount.status === "fulfilled" ? dialogsCount.value : 0;
+      dialogsCount.status === "fulfilled" ? dialogsCount.value : null;
 
     setBadges((prev) => ({
       newLeads,
       overdueTasks,
       needOperatorDialogs:
-        needOperatorDialogs > 0 ? needOperatorDialogs : prev.needOperatorDialogs,
+        needOperatorDialogs !== null
+          ? needOperatorDialogs
+          : prev.needOperatorDialogs,
     }));
   }, []);
 
@@ -168,20 +175,26 @@ export function App() {
 
       if (ev.type === "dialog.message") {
         setRealtimeTick((v) => v + 1);
+        setDialogRealtimeTick((v) => v + 1);
+        setLastUpdatedDialogId(ev.payload.dialog_id);
         if (ev.payload.lead_id) {
           setLastUpdatedLeadId(ev.payload.lead_id);
         }
-        const chLabel = CHANNELS[ev.payload.channel]?.label ?? ev.payload.channel;
-        const who = ev.payload.contact_name || ev.payload.lead_code || "Диалог";
-        pushToast(
-          ev.id,
-          `Новое сообщение (${chLabel}) — ${who}`,
-          ev.payload.body,
-        );
+        if (ev.payload.sender_type !== "operator") {
+          const chLabel = CHANNELS[ev.payload.channel]?.label ?? ev.payload.channel;
+          const who = ev.payload.contact_name || ev.payload.lead_code || "Диалог";
+          pushToast(
+            ev.id,
+            `Новое сообщение (${chLabel}) — ${who}`,
+            ev.payload.body,
+          );
+        }
         return;
       }
 
       if (ev.type === "dialog.state_changed") {
+        setDialogRealtimeTick((v) => v + 1);
+        setLastUpdatedDialogId(ev.payload.dialog_id);
         if (ev.payload.state === "need_operator") {
           setBadges((prev) => ({
             ...prev,
@@ -191,7 +204,7 @@ export function App() {
           pushToast(
             ev.id,
             "Нужен оператор",
-            `${who} — бот передал диалог оператору`,
+            `${who} — диалог передан оператору`,
           );
         }
         void loadBadges(user);
@@ -242,6 +255,17 @@ export function App() {
     );
   }, []);
 
+  const handleNeedOperatorDialogsSync = useCallback(
+    (needOperatorCount: number) => {
+      setBadges((prev) =>
+        prev.needOperatorDialogs === needOperatorCount
+          ? prev
+          : { ...prev, needOperatorDialogs: needOperatorCount },
+      );
+    },
+    [],
+  );
+
   if (authLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#EEF2F6] text-sm text-[#5A6876]">
@@ -275,6 +299,14 @@ export function App() {
           onBadgesSync={handleNewLeadsSync}
           realtimeTick={realtimeTick}
           lastUpdatedLeadId={lastUpdatedLeadId}
+        />
+      ) : section === "dialogs" ? (
+        <DialogsPage
+          user={user}
+          searchQuery={searchQuery}
+          onBadgesSync={handleNeedOperatorDialogsSync}
+          realtimeTick={dialogRealtimeTick}
+          lastUpdatedDialogId={lastUpdatedDialogId}
         />
       ) : section === "tasks" ? (
         <TasksPage

@@ -23,6 +23,7 @@ type RouterOptions struct {
 	Analytics     *service.AnalyticsService
 	Leads         *service.LeadService
 	Booking       *service.BookingService
+	Dialogs       *service.DialogService
 	Webhooks      *service.WebhookService
 	Realtime      *service.RealtimeService
 	WebhookSecret string
@@ -47,6 +48,7 @@ func NewRouter(opts RouterOptions) http.Handler {
 	anh := &analyticsHandler{svc: opts.Analytics}
 	lh := &leadHandler{svc: opts.Leads}
 	bh := &bookingHandler{svc: opts.Booking}
+	dh := &dialogHandler{svc: opts.Dialogs}
 	wh := &webhookHandler{svc: opts.Webhooks, source: opts.Source}
 	rh := &realtimeHandler{svc: opts.Realtime}
 
@@ -149,6 +151,24 @@ func NewRouter(opts RouterOptions) http.Handler {
 
 					lr.Get("/1c/catalog", bh.Catalog)
 					lr.Get("/1c/slots", bh.Slots)
+				})
+
+				authed.With(RequireRoles(
+					service.RoleClinicOperator,
+					service.RoleClinicAdmin,
+					service.RoleTopMDSupport,
+				)).Group(func(dr chi.Router) {
+					dr.Get("/dialogs", dh.List)
+					dr.Get("/dialogs/{id}/messages", dh.Messages)
+				})
+
+				authed.With(RequireRoles(
+					service.RoleClinicOperator,
+					service.RoleClinicAdmin,
+				)).Group(func(dr chi.Router) {
+					dr.Post("/dialogs/{id}/takeover", dh.Takeover)
+					dr.Post("/dialogs/{id}/messages", dh.SendMessage)
+					dr.Post("/dialogs/{id}/release", dh.Release)
 				})
 			})
 		})

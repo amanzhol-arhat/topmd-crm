@@ -15,6 +15,7 @@ import (
 
 	"github.com/TopMDHealth/topmd-crm/backend/internal/adapters"
 	"github.com/TopMDHealth/topmd-crm/backend/internal/adapters/middlelayer"
+	"github.com/TopMDHealth/topmd-crm/backend/internal/adapters/omnichannel"
 	"github.com/TopMDHealth/topmd-crm/backend/internal/db/sqlc"
 	httpapi "github.com/TopMDHealth/topmd-crm/backend/internal/http"
 	"github.com/TopMDHealth/topmd-crm/backend/internal/service"
@@ -96,6 +97,22 @@ func main() {
 		logger.Info("initialized middlelayer adapters", "mode", source, "organizations", orgs)
 	}
 
+	omniClient, err := omnichannel.NewFromEnv(
+		source,
+		os.Getenv("OMNICHANNEL_URL"),
+		os.Getenv("OMNICHANNEL_API_KEY"),
+		logger,
+	)
+	if err != nil {
+		logger.Error("failed to initialize omnichannel adapter", "err", err)
+		os.Exit(1)
+	}
+	if _, ok := omniClient.(omnichannel.UnconfiguredClient); ok {
+		logger.Warn("OMNICHANNEL_URL not configured; outbound dialog commands will return 501", "mode", source)
+	} else {
+		logger.Info("initialized omnichannel adapter", "mode", source)
+	}
+
 	healthSvc := service.NewHealthService(pgChecker, vkChecker, source)
 	var (
 		authSvc      *service.AuthService
@@ -105,6 +122,7 @@ func main() {
 		analyticsSvc *service.AnalyticsService
 		leadSvc      *service.LeadService
 		bookingSvc   *service.BookingService
+		dialogSvc    *service.DialogService
 		realtimeSvc  *service.RealtimeService
 		webhookSvc   *service.WebhookService
 	)
@@ -119,6 +137,7 @@ func main() {
 		leadSvc.SetPublisher(realtimeSvc)
 		bookingSvc = service.NewBookingService(queries, service.NewPgxBookingTxRunner(pool, queries), mlRegistry, logger)
 		bookingSvc.SetPublisher(realtimeSvc)
+		dialogSvc = service.NewDialogService(queries, service.NewPgxDialogTxRunner(pool, queries), omniClient, realtimeSvc, logger)
 		webhookSvc = service.NewWebhookService(queries, service.NewPgxWebhookTxRunner(pool, queries), dedupStore, realtimeSvc, source, logger)
 	}
 
@@ -131,6 +150,7 @@ func main() {
 		Analytics:     analyticsSvc,
 		Leads:         leadSvc,
 		Booking:       bookingSvc,
+		Dialogs:       dialogSvc,
 		Webhooks:      webhookSvc,
 		Realtime:      realtimeSvc,
 		WebhookSecret: webhookSecret,

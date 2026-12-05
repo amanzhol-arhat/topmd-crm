@@ -7,13 +7,19 @@ import type {
   CreateLeadPayload,
   CreateLeadResult,
   CreateTaskPayload,
+  DialogListResponse,
+  DialogMessagesResponse,
+  DialogStateFilter,
   HealthReport,
   LeadDetailDTO,
   LeadListResponse,
   LeadStageId,
   ProjectDTO,
+  ReleaseDialogResult,
   RevealContactResult,
+  SendDialogMessageResult,
   SlotsResponse,
+  TakeoverDialogResult,
   TaskDTO,
   UpdateLeadPayload,
   UpdateTaskPayload,
@@ -294,16 +300,95 @@ export async function fetchAnalyticsSummary(
   return requestJSON<AnalyticsSummary>(`/api/analytics/summary${suffix}`);
 }
 
+export interface ListDialogsParams {
+  channel?: ChannelFilter;
+  status?: DialogStateFilter;
+  q?: string;
+  organizationId?: string;
+}
+
+export async function listDialogs(
+  params: ListDialogsParams = {},
+): Promise<DialogListResponse> {
+  const qs = new URLSearchParams();
+  if (params.channel && params.channel !== "all") {
+    qs.set("channel", params.channel);
+  }
+  if (params.status && params.status !== "all") {
+    qs.set("status", params.status);
+  }
+  if (params.q && params.q.trim()) {
+    qs.set("q", params.q.trim());
+  }
+  if (params.organizationId && params.organizationId.trim()) {
+    qs.set("organization_id", params.organizationId.trim());
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJSON<DialogListResponse>(`/api/dialogs${suffix}`);
+}
+
+export async function getDialogMessages(
+  dialogId: string,
+  organizationId?: string,
+): Promise<DialogMessagesResponse> {
+  const suffix = organizationId
+    ? `?organization_id=${encodeURIComponent(organizationId)}`
+    : "";
+  return requestJSON<DialogMessagesResponse>(
+    `/api/dialogs/${encodeURIComponent(dialogId)}/messages${suffix}`,
+  );
+}
+
+export async function takeoverDialog(
+  dialogId: string,
+  reason?: string,
+): Promise<TakeoverDialogResult> {
+  return requestJSON<TakeoverDialogResult>(
+    `/api/dialogs/${encodeURIComponent(dialogId)}/takeover`,
+    {
+      method: "POST",
+      body: JSON.stringify(reason ? { reason } : {}),
+    },
+  );
+}
+
+export async function sendDialogMessage(
+  dialogId: string,
+  body: string,
+): Promise<SendDialogMessageResult> {
+  return requestJSON<SendDialogMessageResult>(
+    `/api/dialogs/${encodeURIComponent(dialogId)}/messages`,
+    {
+      method: "POST",
+      body: JSON.stringify({ body }),
+    },
+  );
+}
+
+export async function releaseDialog(
+  dialogId: string,
+  action: "bot" | "close",
+  reason?: string,
+): Promise<ReleaseDialogResult> {
+  return requestJSON<ReleaseDialogResult>(
+    `/api/dialogs/${encodeURIComponent(dialogId)}/release`,
+    {
+      method: "POST",
+      body: JSON.stringify({ action, ...(reason ? { reason } : {}) }),
+    },
+  );
+}
+
 /**
- * Queries dialogs waiting for an operator when the endpoint is available (CRM-7).
- * Returns 0 gracefully when not yet implemented or unauthorized.
+ * Queries dialogs waiting for an operator (/api/dialogs?status=need_operator).
+ * Returns null if unauthorized or unavailable so callers can degrade gracefully.
  */
-export async function fetchNeedOperatorDialogsCount(): Promise<number> {
+export async function fetchNeedOperatorDialogsCount(): Promise<number | null> {
   try {
     const res = await fetch("/api/dialogs?status=need_operator", {
       credentials: "include",
     });
-    if (!res.ok) return 0;
+    if (!res.ok) return null;
     const data = (await res.json()) as {
       items?: unknown[];
       count?: number;
@@ -317,6 +402,6 @@ export async function fetchNeedOperatorDialogsCount(): Promise<number> {
     }
     return Array.isArray(data.items) ? data.items.length : 0;
   } catch {
-    return 0;
+    return null;
   }
 }

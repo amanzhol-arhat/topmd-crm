@@ -57,6 +57,41 @@ export function formatDateTime(iso: string | null | undefined): string {
 }
 
 /**
+ * Formats a compact timestamp for dialog list rows (`HH:mm` today in Asia/Almaty, otherwise `DD.MM, HH:mm`).
+ */
+export function formatShortTime(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+
+  try {
+    const fmt = new Intl.DateTimeFormat("ru-RU", {
+      timeZone: "Asia/Almaty",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+    const parts = fmt.formatToParts(date);
+    const nowParts = fmt.formatToParts(new Date());
+    const get = (list: Intl.DateTimeFormatPart[], type: string) =>
+      list.find((p) => p.type === type)?.value ?? "";
+    const sameDay =
+      get(parts, "year") === get(nowParts, "year") &&
+      get(parts, "month") === get(nowParts, "month") &&
+      get(parts, "day") === get(nowParts, "day");
+    if (sameDay) {
+      return `${get(parts, "hour")}:${get(parts, "minute")}`;
+    }
+    return `${get(parts, "day")}.${get(parts, "month")}, ${get(parts, "hour")}:${get(parts, "minute")}`;
+  } catch {
+    return date.toISOString().slice(11, 16);
+  }
+}
+
+/**
  * Returns today's date in `Asia/Almaty` (`YYYY-MM-DD`), optionally offset by `offsetDays`.
  */
 export function getAlmatyDateString(offsetDays = 0): string {

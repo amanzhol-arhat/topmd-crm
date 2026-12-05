@@ -3,6 +3,16 @@ SELECT id, organization_id, contact_id, lead_id, channel, external_chat_id, stat
 FROM dialogs
 WHERE id = $1 AND organization_id = $2;
 
+-- name: GetDialogWithContactByID :one
+SELECT d.id, d.organization_id, d.contact_id, d.lead_id, d.channel, d.external_chat_id, d.state, d.last_message, d.last_message_at,
+       c.display_name AS contact_display_name, c.phone AS contact_phone, c.ig_username AS contact_ig_username,
+       c.language AS contact_language, c.last_filial AS contact_last_filial, c.created_at AS contact_created_at,
+       l.code AS lead_code, l.status AS lead_status, l.need AS lead_need
+FROM dialogs d
+JOIN contacts c ON c.id = d.contact_id AND c.organization_id = d.organization_id
+LEFT JOIN leads l ON l.id = d.lead_id AND l.organization_id = d.organization_id
+WHERE d.id = $1 AND d.organization_id = $2;
+
 -- name: GetDialogByExternalChatID :one
 SELECT id, organization_id, contact_id, lead_id, channel, external_chat_id, state, last_message, last_message_at
 FROM dialogs
@@ -13,6 +23,34 @@ SELECT id, organization_id, contact_id, lead_id, channel, external_chat_id, stat
 FROM dialogs
 WHERE organization_id = $1
 ORDER BY last_message_at DESC;
+
+-- name: ListDialogsWithContactFiltered :many
+SELECT d.id, d.organization_id, d.contact_id, d.lead_id, d.channel, d.external_chat_id, d.state, d.last_message, d.last_message_at,
+       c.display_name AS contact_display_name, c.phone AS contact_phone, c.ig_username AS contact_ig_username,
+       c.language AS contact_language, c.last_filial AS contact_last_filial, c.created_at AS contact_created_at,
+       l.code AS lead_code, l.status AS lead_status, l.need AS lead_need
+FROM dialogs d
+JOIN contacts c ON c.id = d.contact_id AND c.organization_id = d.organization_id
+LEFT JOIN leads l ON l.id = d.lead_id AND l.organization_id = d.organization_id
+WHERE d.organization_id = sqlc.arg(organization_id)
+  AND (sqlc.arg(channel)::text = '' OR d.channel = sqlc.arg(channel)::text)
+  AND (sqlc.arg(state)::text = '' OR d.state = sqlc.arg(state)::text)
+  AND (
+      sqlc.arg(query)::text = ''
+      OR COALESCE(l.code, '') ILIKE '%' || sqlc.arg(query)::text || '%'
+      OR COALESCE(l.need, '') ILIKE '%' || sqlc.arg(query)::text || '%'
+      OR (
+          sqlc.arg(search_pii)::boolean
+          AND (
+              d.last_message ILIKE '%' || sqlc.arg(query)::text || '%'
+              OR d.external_chat_id ILIKE '%' || sqlc.arg(query)::text || '%'
+              OR c.display_name ILIKE '%' || sqlc.arg(query)::text || '%'
+              OR COALESCE(c.phone, '') ILIKE '%' || sqlc.arg(query)::text || '%'
+              OR COALESCE(c.ig_username, '') ILIKE '%' || sqlc.arg(query)::text || '%'
+          )
+      )
+  )
+ORDER BY d.last_message_at DESC;
 
 -- name: CreateDialog :one
 INSERT INTO dialogs (organization_id, contact_id, lead_id, channel, external_chat_id, state, last_message, last_message_at)

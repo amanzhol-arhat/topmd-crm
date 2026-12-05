@@ -162,6 +162,69 @@ func (q *Queries) GetDialogByID(ctx context.Context, arg GetDialogByIDParams) (D
 	return i, err
 }
 
+const getDialogWithContactByID = `-- name: GetDialogWithContactByID :one
+SELECT d.id, d.organization_id, d.contact_id, d.lead_id, d.channel, d.external_chat_id, d.state, d.last_message, d.last_message_at,
+       c.display_name AS contact_display_name, c.phone AS contact_phone, c.ig_username AS contact_ig_username,
+       c.language AS contact_language, c.last_filial AS contact_last_filial, c.created_at AS contact_created_at,
+       l.code AS lead_code, l.status AS lead_status, l.need AS lead_need
+FROM dialogs d
+JOIN contacts c ON c.id = d.contact_id AND c.organization_id = d.organization_id
+LEFT JOIN leads l ON l.id = d.lead_id AND l.organization_id = d.organization_id
+WHERE d.id = $1 AND d.organization_id = $2
+`
+
+type GetDialogWithContactByIDParams struct {
+	ID             pgtype.UUID `json:"id"`
+	OrganizationID string      `json:"organization_id"`
+}
+
+type GetDialogWithContactByIDRow struct {
+	ID                 pgtype.UUID        `json:"id"`
+	OrganizationID     string             `json:"organization_id"`
+	ContactID          pgtype.UUID        `json:"contact_id"`
+	LeadID             pgtype.UUID        `json:"lead_id"`
+	Channel            string             `json:"channel"`
+	ExternalChatID     string             `json:"external_chat_id"`
+	State              string             `json:"state"`
+	LastMessage        string             `json:"last_message"`
+	LastMessageAt      pgtype.Timestamptz `json:"last_message_at"`
+	ContactDisplayName string             `json:"contact_display_name"`
+	ContactPhone       *string            `json:"contact_phone"`
+	ContactIgUsername  *string            `json:"contact_ig_username"`
+	ContactLanguage    string             `json:"contact_language"`
+	ContactLastFilial  *string            `json:"contact_last_filial"`
+	ContactCreatedAt   pgtype.Timestamptz `json:"contact_created_at"`
+	LeadCode           *string            `json:"lead_code"`
+	LeadStatus         *string            `json:"lead_status"`
+	LeadNeed           *string            `json:"lead_need"`
+}
+
+func (q *Queries) GetDialogWithContactByID(ctx context.Context, arg GetDialogWithContactByIDParams) (GetDialogWithContactByIDRow, error) {
+	row := q.db.QueryRow(ctx, getDialogWithContactByID, arg.ID, arg.OrganizationID)
+	var i GetDialogWithContactByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.ContactID,
+		&i.LeadID,
+		&i.Channel,
+		&i.ExternalChatID,
+		&i.State,
+		&i.LastMessage,
+		&i.LastMessageAt,
+		&i.ContactDisplayName,
+		&i.ContactPhone,
+		&i.ContactIgUsername,
+		&i.ContactLanguage,
+		&i.ContactLastFilial,
+		&i.ContactCreatedAt,
+		&i.LeadCode,
+		&i.LeadStatus,
+		&i.LeadNeed,
+	)
+	return i, err
+}
+
 const listDialogsByOrg = `-- name: ListDialogsByOrg :many
 SELECT id, organization_id, contact_id, lead_id, channel, external_chat_id, state, last_message, last_message_at
 FROM dialogs
@@ -188,6 +251,109 @@ func (q *Queries) ListDialogsByOrg(ctx context.Context, organizationID string) (
 			&i.State,
 			&i.LastMessage,
 			&i.LastMessageAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDialogsWithContactFiltered = `-- name: ListDialogsWithContactFiltered :many
+SELECT d.id, d.organization_id, d.contact_id, d.lead_id, d.channel, d.external_chat_id, d.state, d.last_message, d.last_message_at,
+       c.display_name AS contact_display_name, c.phone AS contact_phone, c.ig_username AS contact_ig_username,
+       c.language AS contact_language, c.last_filial AS contact_last_filial, c.created_at AS contact_created_at,
+       l.code AS lead_code, l.status AS lead_status, l.need AS lead_need
+FROM dialogs d
+JOIN contacts c ON c.id = d.contact_id AND c.organization_id = d.organization_id
+LEFT JOIN leads l ON l.id = d.lead_id AND l.organization_id = d.organization_id
+WHERE d.organization_id = $1
+  AND ($2::text = '' OR d.channel = $2::text)
+  AND ($3::text = '' OR d.state = $3::text)
+  AND (
+      $4::text = ''
+      OR COALESCE(l.code, '') ILIKE '%' || $4::text || '%'
+      OR COALESCE(l.need, '') ILIKE '%' || $4::text || '%'
+      OR (
+          $5::boolean
+          AND (
+              d.last_message ILIKE '%' || $4::text || '%'
+              OR d.external_chat_id ILIKE '%' || $4::text || '%'
+              OR c.display_name ILIKE '%' || $4::text || '%'
+              OR COALESCE(c.phone, '') ILIKE '%' || $4::text || '%'
+              OR COALESCE(c.ig_username, '') ILIKE '%' || $4::text || '%'
+          )
+      )
+  )
+ORDER BY d.last_message_at DESC
+`
+
+type ListDialogsWithContactFilteredParams struct {
+	OrganizationID string `json:"organization_id"`
+	Channel        string `json:"channel"`
+	State          string `json:"state"`
+	Query          string `json:"query"`
+	SearchPii      bool   `json:"search_pii"`
+}
+
+type ListDialogsWithContactFilteredRow struct {
+	ID                 pgtype.UUID        `json:"id"`
+	OrganizationID     string             `json:"organization_id"`
+	ContactID          pgtype.UUID        `json:"contact_id"`
+	LeadID             pgtype.UUID        `json:"lead_id"`
+	Channel            string             `json:"channel"`
+	ExternalChatID     string             `json:"external_chat_id"`
+	State              string             `json:"state"`
+	LastMessage        string             `json:"last_message"`
+	LastMessageAt      pgtype.Timestamptz `json:"last_message_at"`
+	ContactDisplayName string             `json:"contact_display_name"`
+	ContactPhone       *string            `json:"contact_phone"`
+	ContactIgUsername  *string            `json:"contact_ig_username"`
+	ContactLanguage    string             `json:"contact_language"`
+	ContactLastFilial  *string            `json:"contact_last_filial"`
+	ContactCreatedAt   pgtype.Timestamptz `json:"contact_created_at"`
+	LeadCode           *string            `json:"lead_code"`
+	LeadStatus         *string            `json:"lead_status"`
+	LeadNeed           *string            `json:"lead_need"`
+}
+
+func (q *Queries) ListDialogsWithContactFiltered(ctx context.Context, arg ListDialogsWithContactFilteredParams) ([]ListDialogsWithContactFilteredRow, error) {
+	rows, err := q.db.Query(ctx, listDialogsWithContactFiltered,
+		arg.OrganizationID,
+		arg.Channel,
+		arg.State,
+		arg.Query,
+		arg.SearchPii,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDialogsWithContactFilteredRow{}
+	for rows.Next() {
+		var i ListDialogsWithContactFilteredRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrganizationID,
+			&i.ContactID,
+			&i.LeadID,
+			&i.Channel,
+			&i.ExternalChatID,
+			&i.State,
+			&i.LastMessage,
+			&i.LastMessageAt,
+			&i.ContactDisplayName,
+			&i.ContactPhone,
+			&i.ContactIgUsername,
+			&i.ContactLanguage,
+			&i.ContactLastFilial,
+			&i.ContactCreatedAt,
+			&i.LeadCode,
+			&i.LeadStatus,
+			&i.LeadNeed,
 		); err != nil {
 			return nil, err
 		}

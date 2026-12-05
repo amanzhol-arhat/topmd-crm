@@ -18,8 +18,31 @@
   - `src/components/analytics/AnalyticsPage.tsx` — 4 KPI-карточки + 2 горизонтальные гистограммы с подсказками; пересчёт по SSE `realtimeTick`.
   - `src/App.tsx`, `src/lib/api.ts`, `src/types/crm.ts` — подключение разделов, API-клиент и типы.
 - **Тесты:** `internal/http/modules_test.go` (матрица RBAC/изоляции задач, CRUD, счётчики проектов, KPI и пересчёт после перевода заявки в «Записан», изоляция аналитики), `internal/service/analytics_test.go`, проверки CRM-3 в `security_test.go` (`topmd_team` видит только `internal`) не менялись; фронтенд — `TasksPage.test.tsx`, `ProjectsPage.test.tsx`, `AnalyticsPage.test.tsx`.
-- **Документация:** `docs/CONTRACTS.md` — матрица ролей, таблица эндпоинтов и раздел 2.5.
+- **Документация:** `docs/CONTRACTS.md` — матрица ролей, таблица эндпоинтов и раздел 2.6.
 - **Проверка:** `make check` — `0` ошибок.
+
+## 2026-12-06 — CRM-8 (TOP-12): API и UI раздела «Диалоги (Открытые линии)» + перехват диалога у AI-бота
+- **Адаптер `OmnichannelClient` (`backend/internal/adapters/omnichannel/`):**
+  - Интерфейс `OmnichannelClient` (`PauseBot`, `ResumeBot`, `SendMessage`), типизированные ошибки (`ErrValidation`, `ErrNotConfigured`, `ErrUnauthorizedUpstream`, `ErrUpstreamUnavailable`) и фабрика `NewFromEnv` (`client.go`).
+  - Реализация `FixturesClient` (`fixtures.go`, активна при `CRM_SOURCE=fixtures`) для потокобезопасной эмуляции паузы/возобновления бота и отправки сообщений в памяти.
+  - Боевая реализация `HTTPClient` (`http.go`) к `OMNICHANNEL_URL` (`/api/bot/pause`, `/api/bot/resume`, `/api/messages/send`) с заголовками `X-Api-Key` (без логирования секрета и текста сообщений) и `X-Organization-Id`; `UnconfiguredClient` (`501 integration_not_configured`) при пустой конфигурации.
+  - Табличные тесты в `client_test.go` (жизненный цикл `fixtures`, HTTP-заголовки/ошибки, отсутствие утечек секретов и PII в логах).
+- **SQL-запросы и `sqlc` (`backend/internal/db/queries/dialogs.sql` → `backend/internal/db/sqlc/`):**
+  - Добавлены `GetDialogWithContactByID` и `ListDialogsWithContactFiltered` (`JOIN contacts`, `LEFT JOIN leads`, флаг `search_pii`) со строгой фильтрацией по `organization_id` (`check-tenancy.sh` — 0 ошибок).
+- **Бизнес-логика и HTTP-слой (`backend/internal/service/dialogs.go`, `backend/internal/http/dialogs.go`, `router.go`, `cmd/server/main.go`):**
+  - Реализованы `GET /api/dialogs`, `GET /api/dialogs/{id}/messages`, `POST /api/dialogs/{id}/takeover`, `POST /api/dialogs/{id}/messages`, `POST /api/dialogs/{id}/release`.
+  - `takeover` вызывает `OmnichannelClient.PauseBot` до транзакции, затем в `pgx.Tx` переводит диалог в `need_operator`, пишет событие `Перехват диалога у бота` в `lead_events` и публикует SSE `dialog.state_changed` + `lead.updated`.
+  - `messages` отклоняет закрытые диалоги (`409 dialog_closed`), отправляет ответ через `OmnichannelClient.SendMessage`, сохраняет в `messages` (`sender_type = 'operator'`), обновляет `last_message`/`last_message_at` и шлёт SSE `dialog.message`.
+  - `release` поддерживает `action = "bot"` (`ResumeBot` → `bot`) и `action = "close"` (`closed`) с записью в `lead_events` и SSE.
+  - Строгий RBAC и PII: `clinic_operator`/`clinic_admin` строго в своём `organization_id` (чужая клиника → `404`), `topmd_support` — read-only по клиникам с `support_access = true` со строгим PII Masking (включая `external_chat_id` и текст сообщений, `403` на мутации), `topmd_team` → `403`.
+- **Frontend UI («Диалоги — открытые линии», `frontend/src/components/dialogs/DialogsPage.tsx`, `types/crm.ts`, `lib/api.ts`, `lib/format.ts`, `App.tsx`, `PlaceholderSection.tsx`):**
+  - Двухколоночный экран: лента диалогов с фильтрами по каналам и статусам, бейджами каналов (`Голос`/`WhatsApp`/`Instagram`), красной подсветкой горячих статусов (`Нужен оператор`, `Ночной перезвон`) и временем последнего сообщения (`Asia/Almaty`).
+  - Окно чата с лентой `patient` / `bot` / `operator`, кнопками «Взять диалог у бота» / «Вернуть боту» / «Закрыть диалог», полем отправки ответа, открытием связанной заявки в `LeadDrawer` и живым обновлением через SSE (`dialog.message`, `dialog.state_changed`) + точным пересчётом бейджа в сайдбаре (включая уменьшение до `0`).
+- **Документация, тесты и проверка:**
+  - Обновлены `docs/CONTRACTS.md` (эндпоинты `/api/dialogs/*` и раздел `3.2. Омниканал (omnichannel_topmd)`) и `.env.example` (`OMNICHANNEL_URL`, `OMNICHANNEL_API_KEY`). Схема БД не менялась.
+  - Добавлены тесты: `backend/internal/adapters/omnichannel/client_test.go`, `backend/internal/service/dialogs_test.go`, `backend/internal/http/dialogs_test.go`, `frontend/src/components/dialogs/DialogsPage.test.tsx`.
+  - `cd frontend && npm run build` — собрано (`dist/`).
+  - `make check` — `0` ошибок (`sqlc generate && sqlc diff`, `check-tenancy.sh`, `check-no-raw-sql.sh`, `go test -race ./...`, `tsc --noEmit`, `vitest run`).
 
 ## 2026-12-06 — CRM-11 (TOP-15): Маршрутизация адаптера `topmd-middlelayer` по `organization_id`
 - **Реестр клиентов 1С (`backend/internal/adapters/middlelayer/registry.go`):**
