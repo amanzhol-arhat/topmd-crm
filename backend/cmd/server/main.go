@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -26,18 +27,33 @@ func main() {
 	source := envOrDefault("CRM_SOURCE", "fixtures")
 	databaseURL := envOrDefault("DATABASE_URL", "postgres://topmd:topmd@localhost:5433/topmd_crm?sslmode=disable")
 	valkeyURL := envOrDefault("VALKEY_URL", "redis://localhost:6380/0")
+	jwtSecret := os.Getenv("JWT_SECRET")
+	if jwtSecret == "" {
+		if source == "fixtures" {
+			jwtSecret = "dev-fixtures-jwt-secret-change-me-in-production"
+			logger.Warn("JWT_SECRET not set; using local fixtures fallback secret")
+		} else {
+			logger.Error("JWT_SECRET must be configured when CRM_SOURCE != fixtures")
+			os.Exit(1)
+		}
+	}
+	cookieSecure, _ := strconv.ParseBool(os.Getenv("COOKIE_SECURE"))
 	staticDir := os.Getenv("STATIC_DIR")
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	var pgChecker service.PostgresHealthChecker
+	var (
+		pgChecker service.PostgresHealthChecker
+		queries   *sqlc.Queries
+	)
 	pool, err := pgxpool.New(ctx, databaseURL)
 	if err != nil {
 		logger.Error("failed to initialize postgres pool", "err", err)
 	} else {
 		defer pool.Close()
-		pgChecker = sqlc.New(pool)
+		queries = sqlc.New(pool)
+		pgChecker = queries
 	}
 
 	var vkChecker service.ValkeyHealthChecker
@@ -50,9 +66,24 @@ func main() {
 	}
 
 	healthSvc := service.NewHealthService(pgChecker, vkChecker, source)
+	var (
+		authSvc    *service.AuthService
+		contactSvc *service.ContactService
+		taskSvc    *service.TaskService
+	)
+	if queries != nil {
+		authSvc = service.NewAuthService(queries, jwtSecret, service.DefaultTokenTTL)
+		contactSvc = service.NewContactService(queries, logger)
+		taskSvc = service.NewTaskService(queries)
+	}
+
 	router := httpapi.NewRouter(httpapi.RouterOptions{
-		Health:    healthSvc,
-		StaticDir: staticDir,
+		Health:       healthSvc,
+		Auth:         authSvc,
+		Contacts:     contactSvc,
+		Tasks:        taskSvc,
+		CookieSecure: cookieSecure,
+		StaticDir:    staticDir,
 	})
 
 	srv := &http.Server{

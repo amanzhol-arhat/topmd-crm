@@ -15,8 +15,12 @@ import (
 
 // RouterOptions configures the HTTP router.
 type RouterOptions struct {
-	Health    *service.HealthService
-	StaticDir string
+	Health       *service.HealthService
+	Auth         *service.AuthService
+	Contacts     *service.ContactService
+	Tasks        *service.TaskService
+	CookieSecure bool
+	StaticDir    string
 }
 
 // NewRouter creates the chi HTTP router for TopMD CRM.
@@ -31,6 +35,45 @@ func NewRouter(opts RouterOptions) http.Handler {
 	hh := &healthHandler{svc: opts.Health}
 	r.Get("/healthz", hh.ServeHTTP)
 	r.Get("/api/health", hh.ServeHTTP)
+
+	ah := &authHandler{svc: opts.Auth, cookieSecure: opts.CookieSecure}
+	ch := &contactHandler{svc: opts.Contacts}
+	th := &taskHandler{svc: opts.Tasks}
+
+	r.Route("/api", func(api chi.Router) {
+		api.Post("/auth/login", ah.Login)
+		api.Post("/auth/logout", ah.Logout)
+
+		api.Group(func(authed chi.Router) {
+			authed.Use(AuthMiddleware(opts.Auth))
+
+			authed.Get("/auth/me", ah.Me)
+
+			authed.With(RequireRoles(
+				service.RoleClinicOperator,
+				service.RoleClinicAdmin,
+				service.RoleTopMDSupport,
+			)).Group(func(cr chi.Router) {
+				cr.Get("/contacts", ch.List)
+				cr.Get("/contacts/{id}", ch.Get)
+			})
+
+			authed.With(RequireRoles(service.RoleTopMDSupport)).
+				Post("/contacts/{id}/reveal", ch.Reveal)
+
+			authed.With(RequireRoles(
+				service.RoleClinicOperator,
+				service.RoleClinicAdmin,
+				service.RoleTopMDTeam,
+			)).Group(func(tr chi.Router) {
+				tr.Get("/tasks", th.List)
+				tr.Get("/tasks/{id}", th.Get)
+			})
+
+			authed.With(RequireRoles(service.RoleClinicAdmin)).
+				Get("/audit-logs", ch.ListAuditLogs)
+		})
+	})
 
 	if opts.StaticDir != "" {
 		if info, err := os.Stat(opts.StaticDir); err == nil && info.IsDir() {

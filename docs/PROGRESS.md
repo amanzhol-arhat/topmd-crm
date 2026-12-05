@@ -2,6 +2,25 @@
 
 > После завершения каждого тикета дописывайте короткую запись сверху: дата, тикет, что сделано и какие файлы затронуты (см. `AGENTS.md`).
 
+## 2026-12-05 — CRM-3 (TOP-7): Авторизация (JWT/Cookie), RBAC, изоляция клиник и PII Masking + Audit Log
+- **Аутентификация и RBAC (`backend/internal/service/auth.go`, `backend/internal/http/middleware.go`, `backend/internal/http/auth.go`):**
+  - Реализованы `POST /api/auth/login` (`bcrypt` + HS256 JWT в HttpOnly SameSite=Lax cookie `topmd_session`), `POST /api/auth/logout` и `GET /api/auth/me` (с проверкой `is_active` и поддержкой fallback `Authorization: Bearer`).
+  - `AuthMiddleware` помещает `Principal` (`UserID`, `OrganizationID`, `Role`) в `r.Context()`; клиентский `organization_id` для ролей клиник полностью игнорируется.
+  - Реализован `RequireRoles(...)` + сервисный RBAC (defense-in-depth) для ролей `clinic_operator`, `clinic_admin`, `topmd_team`, `topmd_support`.
+- **PII Masking, аудит-лог и изоляция задач (`backend/internal/service/contacts.go`, `backend/internal/service/tasks.go`, `backend/internal/http/contacts.go`, `backend/internal/http/tasks.go`):**
+  - `GET /api/contacts` и `GET /api/contacts/{id}`: клиники видят строго свою `organization_id` (чужая клиника → `404`), `topmd_support` получает строго маскированные данные (`Пациент …0134`, `+7 ••• ••• 0134`, `@••••`) только для клиник с `organizations.settings.support_access = true` (иначе `403`).
+  - `POST /api/contacts/{id}/reveal`: доступен только `topmd_support`, требует непустой `reason`, возвращает полные ФИО/телефон и синхронно пишет запись `action = 'pii.reveal_phone'` в `audit_logs` (в `slog` пишутся только метаданные без PII).
+  - `GET /api/tasks` и `GET /api/tasks/{id}`: клиники видят строго `scope = 'clinic'` своей `organization_id`, `topmd_team` — только `scope = 'internal'`.
+  - `GET /api/audit-logs`: доступен `clinic_admin` строго по своей `organization_id`.
+- **Подключение и конфигурация:**
+  - Обновлены `backend/internal/http/router.go`, `backend/cmd/server/main.go` (`JWT_SECRET`, `COOKIE_SECURE`) и `backend/go.mod`.
+  - Обновлена документация `docs/CONTRACTS.md` (матрица ролей RBAC, контракты Auth и `POST /api/contacts/{id}/reveal`).
+- **Тесты и проверка (`backend/internal/service/auth_test.go`, `backend/internal/http/security_test.go`):**
+  - Добавлены юнит-тесты JWT (подпись, срок, подделка payload, `alg=none`), маскирования PII и fail-closed разбора `support_access`.
+  - Добавлены табличные HTTP security-тесты: `rakhat` vs `ndda` (`404`), недоступность `tasks.scope='internal'` для клиник, блокировка при `support_access=false` (`403`), маскирование и синхронная запись в `audit_logs` при `reveal`.
+  - Проведено живое QA против `topmd-crm-postgres` + `topmd-crm-valkey` (логины `operator@rakhat.kz`, `operator@ndda.kz`, `team@topmd.kz`, `support@topmd.kz`, `admin@rakhat.kz`, проверка `audit_logs` через `psql` и отсутствие PII/секретов в логах сервера).
+  - `make check` — `0` ошибок (`sqlc generate && sqlc diff`, `check-tenancy.sh`, `check-no-raw-sql.sh`, `go test -race ./...`, `tsc --noEmit`, `vitest run`).
+
 ## 2026-12-05 — CRM-2 (TOP-6): Миграции PostgreSQL (goose), генерация sqlc и сидер демо-данных
 - **Миграция и схема БД:**
   - Создана миграция `backend/migrations/20261205160000_init_schema.sql` (`-- +goose Up` / `-- +goose Down`) со всеми 13 таблицами: v1 (`organizations`, `users`, `projects`, `contacts`, `leads`, `lead_events`, `dialogs`, `messages`, `tasks`, `audit_logs`) и заделом v2 (`kb_items`, `documents`, `automation_rules`), индексами (`idx_leads_org_status`, `idx_leads_dedup`, `idx_lead_events_lead` и др.) и уникальными ограничениями `contacts(organization_id, phone)` / `contacts(organization_id, ig_username)`.
