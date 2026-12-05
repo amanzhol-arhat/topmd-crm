@@ -20,6 +20,7 @@ type RouterOptions struct {
 	Contacts     *service.ContactService
 	Tasks        *service.TaskService
 	Leads        *service.LeadService
+	Booking      *service.BookingService
 	CookieSecure bool
 	StaticDir    string
 }
@@ -41,6 +42,7 @@ func NewRouter(opts RouterOptions) http.Handler {
 	ch := &contactHandler{svc: opts.Contacts}
 	th := &taskHandler{svc: opts.Tasks}
 	lh := &leadHandler{svc: opts.Leads}
+	bh := &bookingHandler{svc: opts.Booking}
 
 	r.Route("/api", func(api chi.Router) {
 		api.Post("/auth/login", ah.Login)
@@ -93,6 +95,10 @@ func NewRouter(opts RouterOptions) http.Handler {
 				lr.Post("/leads/{id}/take", lh.Take)
 				lr.Post("/leads/{id}/done", lh.Done)
 				lr.Post("/leads/{id}/nocall", lh.NoCall)
+				lr.Post("/leads/{id}/book", bh.BookLead)
+
+				lr.Get("/1c/catalog", bh.Catalog)
+				lr.Get("/1c/slots", bh.Slots)
 			})
 		})
 	})

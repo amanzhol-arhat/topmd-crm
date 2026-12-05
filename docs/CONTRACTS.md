@@ -49,6 +49,9 @@
 | `POST` | `/api/leads/{id}/take` | `clinic_operator`, `clinic_admin` | Быстрое действие «Взять в работу»: `status = 'work'`, `assignee_id = currentUser`, `assignee_label = full_name` + запись в `lead_events` в `pgx.Tx` | implemented (CRM-4) |
 | `POST` | `/api/leads/{id}/done` | `clinic_operator`, `clinic_admin` | Быстрое действие «Записан»: `status = 'done'` (опц. `{note, external_ref, amount_kzt}`) + запись в `lead_events` в `pgx.Tx` | implemented (CRM-4) |
 | `POST` | `/api/leads/{id}/nocall` | `clinic_operator`, `clinic_admin` | Быстрое действие «Не дозвонились»: `status = 'nocall'` (опц. `{note}`) + запись в `lead_events` в `pgx.Tx` | implemented (CRM-4) |
+| `GET` | `/api/1c/catalog` | `clinic_operator`, `clinic_admin` | Каталог филиалов и врачей 1С через `topmd-middlelayer` (опц. `?branch_id=&filial=&specialty=&q=`), таймзона `Asia/Almaty` | implemented (CRM-5) |
+| `GET` | `/api/1c/slots` | `clinic_operator`, `clinic_admin` | Свободные слоты врача через `topmd-middlelayer` (`?doctor=<id>&date=YYYY-MM-DD`, таймзона `Asia/Almaty`) | implemented (CRM-5) |
+| `POST` | `/api/leads/{id}/book` | `clinic_operator`, `clinic_admin` | Запись пациента в 1С через `topmd-middlelayer` с `idempotencyKey` и без авторетрая; в `pgx.Tx` сохраняет `external_ref`, ставит `status = 'done'`, пишет `lead_events` (`Запись в 1С`) и `audit_logs` (`lead.book_1c`) | implemented (CRM-5) |
 
 ### 2.1. Контракт Auth API
 
@@ -199,15 +202,65 @@
   - `POST /api/leads/{id}/nocall` — переводит в `status = 'nocall'` (опц. тело `{"note": "..."}`).
   - Response `200 OK`: `LeadDetailDTO` с обновлённым `timeline`.
 
+### 2.4. Контракт 1С-записи (`/api/1c/*`, `POST /api/leads/{id}/book`)
+
+- **`GET /api/1c/catalog?branch_id=&filial=&specialty=&q=`** (только `clinic_operator`, `clinic_admin`)
+  - Возвращает `{"branches": [...], "doctors": [...], "timezone": "Asia/Almaty", "source": "fixtures"|"http"}`.
+- **`GET /api/1c/slots?doctor=<id>&date=YYYY-MM-DD`** (только `clinic_operator`, `clinic_admin`; принимаются также алиасы `doctor_id`/`doctorId`, при пустой `date` берётся текущая дата в `Asia/Almaty`)
+  - Возвращает `{"doctor_id", "doctor_name", "branch_id", "branch_name", "date", "timezone": "Asia/Almaty", "slots": [{"start": "09:00", "end": "09:30", "datetime": "...+05:00", "available": true}]}`.
+- **`POST /api/leads/{id}/book`** (только `clinic_operator`, `clinic_admin`, строгая изоляция по `organization_id` из контекста)
+  - Request:
+    ```json
+    {
+      "doctor_id": "doc-therapist-01",
+      "date": "2026-12-06",
+      "time": "10:00",
+      "comment": "Утренний приём терапевта",
+      "amount_kzt": 15000
+    }
+    ```
+    (`patient_name`, `phone`, `branch_id`, `service_name`, `amount_kzt` опциональны — телефон и ФИО берутся из контакта заявки; поддерживаются алиасы `doctor`, `slot`).
+  - Поведение:
+    - Генерирует детерминированный `idempotencyKey` (`crm:<org_id>:<lead_id>:<doctor_id>:<date>:<time>`) и гарантирует маркеры комментария `Запись через CRM` и `Booked via TopMDHealth`.
+    - Выполняет **ровно один** вызов `MiddlelayerClient.Book` (автоматический ретрай при таймауте/обрыве запрещён).
+    - При успехе в одной `pgx.Tx` обновляет заявку (`status = 'done'`, `external_ref = appointmentId`), добавляет событие `"Запись в 1С"` в `lead_events` и пишет `action = 'lead.book_1c'` в `audit_logs`.
+  - Response `200 OK`: `{"lead": LeadDetailDTO, "booking": BookResponse, "audit_log": AuditLogDTO}`.
+  - Маппинг ошибок:
+    - `400 Bad Request` — ошибка валидации CRM или `topmd-middlelayer` (`code: "validation_error" | "doctor_not_found" | ...`).
+    - `403 Forbidden` — роль не `clinic_operator`/`clinic_admin`.
+    - `404 Not Found` — заявка не найдена или принадлежит чужой клинике.
+    - `409 Conflict` — бизнес-отказ 1С (HTTP `200` + `ok: false`, например `"время заняли"`, `retry_allowed: false`).
+    - `503 Service Unavailable` — 1С недоступна или прогрев кэша (`warming: true`, `code: "warming"`, `retry_allowed: true`).
+    - `504 Gateway Timeout` — таймаут/обрыв при `Book`, исход неопределён (`code: "book_timeout_uncertain"`, `retry_allowed: false`).
+
 ---
 
 ## 3. Внешние интеграции (исходящие)
 
 ### 3.1. 1С через `topmd-middlelayer`
+- **Прямые вызовы 1С запрещены:** вся работа с 1С идёт строго через `MiddlelayerClient` (`backend/internal/adapters/middlelayer/`).
+- **Режимы (`CRM_SOURCE`):**
+  - `fixtures` (`FixturesClient`) — in-memory демо-данные врачей и филиалов клиники «Рахат» («Жетысу», «Тлендиева», «Абая — Манаса») с поддержкой идемпотентности `idempotencyKey`, резервации/освобождения слотов и отмены.
+  - `http` (`HTTPClient`) — боевой клиент к `MIDDLEWARE_URL`.
 - **Базовый путь:** `/api/site/*`
-- **Заголовки:** `X-Site-Key` (секрет, не логируется)
-- **Идемпотентность:** обязательный `idempotencyKey` на мутациях (`book`).
-- **Ретраи:** при сбое `book`, если запрос мог дойти до 1С, автоматический ретрай **запрещён**.
+  - `GET /api/site/catalog` (`GetCatalog`)
+  - `GET /api/site/availability` (`GetAvailability`)
+  - `GET /api/site/slots?doctorId=&date=` (`GetSlots`)
+  - `POST /api/site/book` (`Book`)
+  - `POST /api/site/cancel` (`Cancel`)
+  - `GET /api/site/appointments?phone=` (`GetAppointments`)
+- **Заголовки и безопасность:**
+  - `X-Site-Key` из env `SITE_API_KEY` (секрет никогда не логируется; старый утёкший `AGENT_FUNCTION_SECRET` не используется).
+  - `X-Timezone: Asia/Almaty` (все даты и слоты обрабатываются в `Asia/Almaty`, `+05:00`).
+  - `Idempotency-Key` дублирует поле `idempotencyKey` из JSON-тела на `POST /api/site/book`.
+- **Идемпотентность и маркеры комментария (`Book`):**
+  - Обязательный `idempotencyKey` привязан к `lead_id` + слоту: `crm:<org_id>:<lead_id>:<doctor_id>:<date>:<time>`.
+  - Комментарий всегда дополняется маркерами `Запись через CRM` и `Booked via TopMDHealth`.
+- **Обработка ошибок и запрет ретраев:**
+  - HTTP `200` + `ok: false` → `ErrBookingRejected` (бизнес-отказ «время заняли», в CRM → `409 Conflict`).
+  - HTTP `400` → `ErrValidation` (в CRM → `400 Bad Request`).
+  - HTTP `503` с признаком `warming` → `ErrWarming` (в CRM → `503 Service Unavailable`, `warming: true`).
+  - Таймаут или обрыв соединения на `POST /api/site/book` → `ErrBookTimeoutUncertain` (в CRM → `504 Gateway Timeout`, `retry_allowed: false`); **автоматический ретрай строго запрещён**, так как запрос мог уже дойти до 1С. Редиректы на `HTTPClient` отключены (`http.ErrUseLastResponse`).
 
 ### 3.2. Омниканал (`omnichannel_topmd`)
 - Каналы: WhatsApp (`wa`), Instagram (`ig`).

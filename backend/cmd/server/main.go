@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/TopMDHealth/topmd-crm/backend/internal/adapters"
+	"github.com/TopMDHealth/topmd-crm/backend/internal/adapters/middlelayer"
 	"github.com/TopMDHealth/topmd-crm/backend/internal/db/sqlc"
 	httpapi "github.com/TopMDHealth/topmd-crm/backend/internal/http"
 	"github.com/TopMDHealth/topmd-crm/backend/internal/service"
@@ -65,18 +66,40 @@ func main() {
 		vkChecker = valkeyClient
 	}
 
+	var mlClient middlelayer.MiddlelayerClient
+	if source == "fixtures" {
+		mlClient = middlelayer.NewFixturesClient()
+		logger.Info("initialized middlelayer adapter", "mode", "fixtures")
+	} else {
+		middlewareURL := os.Getenv("MIDDLEWARE_URL")
+		siteAPIKey := os.Getenv("SITE_API_KEY")
+		httpClient, err := middlelayer.NewHTTPClient(middlelayer.HTTPConfig{
+			BaseURL: middlewareURL,
+			SiteKey: siteAPIKey,
+			Logger:  logger,
+		})
+		if err != nil {
+			logger.Error("failed to initialize topmd-middlelayer HTTP client", "err", err)
+			os.Exit(1)
+		}
+		mlClient = httpClient
+		logger.Info("initialized middlelayer adapter", "mode", "http", "base_url", middlewareURL)
+	}
+
 	healthSvc := service.NewHealthService(pgChecker, vkChecker, source)
 	var (
 		authSvc    *service.AuthService
 		contactSvc *service.ContactService
 		taskSvc    *service.TaskService
 		leadSvc    *service.LeadService
+		bookingSvc *service.BookingService
 	)
 	if queries != nil {
 		authSvc = service.NewAuthService(queries, jwtSecret, service.DefaultTokenTTL)
 		contactSvc = service.NewContactService(queries, logger)
 		taskSvc = service.NewTaskService(queries)
 		leadSvc = service.NewLeadService(queries, service.NewPgxLeadTxRunner(pool, queries), logger)
+		bookingSvc = service.NewBookingService(queries, service.NewPgxBookingTxRunner(pool, queries), mlClient, logger)
 	}
 
 	router := httpapi.NewRouter(httpapi.RouterOptions{
@@ -85,6 +108,7 @@ func main() {
 		Contacts:     contactSvc,
 		Tasks:        taskSvc,
 		Leads:        leadSvc,
+		Booking:      bookingSvc,
 		CookieSecure: cookieSecure,
 		StaticDir:    staticDir,
 	})

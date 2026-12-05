@@ -2,6 +2,21 @@
 
 > После завершения каждого тикета дописывайте короткую запись сверху: дата, тикет, что сделано и какие файлы затронуты (см. `AGENTS.md`).
 
+## 2026-12-05 — CRM-5 (TOP-9): Адаптер `topmd-middlelayer` (запись/отмена в 1С с `idempotencyKey` и режим `fixtures`)
+- **Адаптер 1С (`backend/internal/adapters/middlelayer/`):**
+  - `client.go`: Go-интерфейс `MiddlelayerClient` (`GetCatalog`, `GetAvailability`, `GetSlots`, `Book`, `Cancel`, `GetAppointments`), модели DTO, таймзона `Asia/Almaty` (`+05:00`), детерминированный `BuildIdempotencyKey` (привязан к `lead_id` + слоту), маркеры комментария (`Booked via TopMDHealth`, `Запись через CRM`) и типизированные ошибки (`ErrValidation`, `ErrBookingRejected`, `ErrWarming`, `ErrUpstreamUnavailable`, `ErrBookTimeoutUncertain`, `ErrUnauthorizedUpstream`).
+  - `fixtures.go`: потокобезопасный in-memory клиент (`CRM_SOURCE=fixtures`) с демо-данными 3 филиалов и 6 врачей клиники «Рахат», идемпотентностью `idempotencyKey`, резервацией/освобождением слотов и выдачей записей по телефону.
+  - `http.go`: боевой HTTP-клиент к `MIDDLEWARE_URL` (`/api/site/*`) с заголовком `X-Site-Key` из `SITE_API_KEY` (без логирования секрета/PII и без старого `AGENT_FUNCTION_SECRET`), обработкой `200 + ok:false`, `400`, `503 warming` и строгим запретом автоматического ретрая на таймауте/обрыве `Book` (1 попытка, редиректы отключены).
+- **Сервис и HTTP-слой (`backend/internal/service/booking.go`, `backend/internal/http/booking.go`):**
+  - Реализован `BookingService` (`GetCatalog`, `GetSlots`, `BookLead`) с `PgxBookingTxRunner` (`pgx.Tx`): RBAC строго для `clinic_operator`/`clinic_admin`, изоляция по `organization_id` из контекста, вызов `MiddlelayerClient.Book` до транзакции БД (без ретрая), затем в одной транзакции сохранение `external_ref`, перевод заявки в `status = 'done'`, запись события `"Запись в 1С"` в `lead_events` и аудит-записи `action = 'lead.book_1c'` в `audit_logs`.
+  - Подключены роуты `GET /api/1c/catalog`, `GET /api/1c/slots?doctor=&date=`, `POST /api/leads/{id}/book` в `backend/internal/http/router.go` и инициализация адаптера (`fixtures`/`http`) в `backend/cmd/server/main.go`.
+  - Обновлён `docs/CONTRACTS.md` (эндпоинты `/api/1c/*`, `/api/leads/{id}/book`, контракт `CRM ↔ topmd-middlelayer` и маппинг ошибок).
+- **Тесты и проверка (`client_test.go`, `booking_test.go` в `service` и `http`):**
+  - Тесты на `fixtures` и `httptest.Server`: `X-Site-Key`, `Asia/Almaty`, `idempotencyKey`, маркеры комментария, `200 + ok:false`, `400`, `503 warming`, гарантия ровно 1 запроса без ретрая при таймауте `Book`, отсутствие секрета/PII в логах.
+  - Табличные unit- и HTTP-тесты: запись в `lead_events` + `audit_logs` (`lead.book_1c`), откат транзакции при ошибке, изоляция клиник (`rakhat` vs `ndda` → `404`), RBAC (`topmd_support`/`topmd_team` → `403`).
+  - Живое QA в режиме `CRM_SOURCE=fixtures` против `topmd-crm-postgres` + `topmd-crm-valkey`: получены каталог и слоты `doc-therapist-01` (`Asia/Almaty`), создана и записана заявка `L-1042` (`status = 'done'`, `external_ref = '1c-rakhat-20261206-1051'`, событие `"Запись в 1С"` в `timeline`, `lead.book_1c` в `/api/audit-logs`), проверены конфликт занятого слота (`409`), изоляция NDDA (`404`), RBAC (`403`) и `0` утечек PII в логах.
+  - `make check` — `0` ошибок (`sqlc generate && sqlc diff`, `check-tenancy.sh`, `check-no-raw-sql.sh`, `go test -race ./...`, `tsc --noEmit`, `vitest run`).
+
 ## 2026-12-05 — CRM-4 (TOP-8): API заявок (CRUD, канбан/список, быстрые действия, таймлайн и склейка дублей за 1 час)
 - **SQL-запросы и `sqlc` (`backend/internal/db/queries/leads.sql`, `backend/internal/db/queries/contacts.sql` → `backend/internal/db/sqlc/`):**
   - Добавлены `ListLeadsWithContactFiltered` (фильтрация по `organization_id`, `channel`, `status`, поиск `q` с флагом `search_pii` для исключения утечки PII у `topmd_support`), `GetLeadWithContactByID`, `LockLeadOrgSequence` (`pg_advisory_xact_lock`), `NextLeadCodeNumber`, `TouchLeadUpdatedAt` и `UpsertContactByIGUsername` (плюс сохранение непустых `display_name`/`language` при upsert).
