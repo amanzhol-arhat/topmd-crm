@@ -2,7 +2,10 @@ import { Bell, Loader2, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { LoginPage } from "@/components/auth/LoginPage";
 import { AppShell } from "@/components/layout/AppShell";
+import { AnalyticsPage } from "@/components/analytics/AnalyticsPage";
 import { LeadsPage } from "@/components/leads/LeadsPage";
+import { ProjectsPage } from "@/components/projects/ProjectsPage";
+import { TasksPage } from "@/components/tasks/TasksPage";
 import { PlaceholderSection } from "@/components/sections/PlaceholderSection";
 import {
   fetchHealth,
@@ -231,6 +234,14 @@ export function App() {
     );
   }, []);
 
+  const handleOverdueTasksSync = useCallback((overdueCount: number) => {
+    setBadges((prev) =>
+      prev.overdueTasks === overdueCount
+        ? prev
+        : { ...prev, overdueTasks: overdueCount },
+    );
+  }, []);
+
   if (authLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#EEF2F6] text-sm text-[#5A6876]">
@@ -265,6 +276,21 @@ export function App() {
           realtimeTick={realtimeTick}
           lastUpdatedLeadId={lastUpdatedLeadId}
         />
+      ) : section === "tasks" ? (
+        <TasksPage
+          user={user}
+          searchQuery={searchQuery}
+          realtimeTick={realtimeTick}
+          onOverdueSync={handleOverdueTasksSync}
+        />
+      ) : section === "projects" ? (
+        <ProjectsPage
+          user={user}
+          searchQuery={searchQuery}
+          realtimeTick={realtimeTick}
+        />
+      ) : section === "analytics" ? (
+        <AnalyticsPage user={user} realtimeTick={realtimeTick} />
       ) : (
         <PlaceholderSection
           section={section}

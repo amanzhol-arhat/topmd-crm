@@ -232,11 +232,15 @@ export interface RevealContactResult {
   reason: string;
 }
 
+export type TaskScope = "clinic" | "internal";
+
 export interface TaskDTO {
   id: string;
   organization_id: string;
   project_id?: string;
+  project_name?: string;
   lead_id?: string;
+  lead_code?: string;
   scope: "clinic" | "internal";
   title: string;
   assignee_id?: string;
@@ -397,3 +401,79 @@ export type RealtimeEvent =
       occurred_at: string;
       payload: DialogStateRealtimePayload;
     };
+
+// --- CRM-9: Задачи, Проекты, Аналитика ---
+
+export interface CreateTaskPayload {
+  title: string;
+  scope?: TaskScope;
+  organization_id?: string;
+  project_id?: string;
+  lead_id?: string;
+  assignee_id?: string;
+  assignee_label?: string;
+  due_at?: string;
+}
+
+export interface UpdateTaskPayload {
+  title?: string;
+  project_id?: string;
+  assignee_id?: string;
+  assignee_label?: string;
+  due_at?: string | null;
+  is_done?: boolean;
+}
+
+export type ProjectStateId = "prod" | "test" | "pilot" | "dev";
+export type ProjectChannelId = LeadChannelId | "analytics" | "internal";
+
+export interface ProjectDTO {
+  id: string;
+  organization_id: string;
+  organization_name: string;
+  name: string;
+  channel: ProjectChannelId;
+  state: ProjectStateId;
+  tags: string[];
+  current_status: string;
+  next_step: string;
+  leads_count: number;
+  active_leads_count: number;
+  open_tasks_count: number;
+  created_at: string;
+}
+
+export interface ProjectStateConfig {
+  label: string;
+  bg: string;
+  fg: string;
+}
+
+/** Статус-бейджи проектов внедрения (цвета из прототипа `112.html`). */
+export const PROJECT_STATES: Record<ProjectStateId, ProjectStateConfig> = {
+  prod: { label: "Прод", bg: "#E2F4EA", fg: "#156B3B" },
+  test: { label: "Тест", bg: "#FFF4D6", fg: "#6B4E00" },
+  pilot: { label: "Пилот", bg: "#E3EEFB", fg: "#16539A" },
+  dev: { label: "Разработка", bg: "#F0F3F7", fg: "#33414E" },
+};
+
+export interface AnalyticsBucket {
+  key: string;
+  label: string;
+  count: number;
+  amount_kzt: number;
+}
+
+export interface AnalyticsSummary {
+  organization_ids: string[];
+  total_leads: number;
+  done_count: number;
+  done_percent: number;
+  night_callbacks: number;
+  night_callbacks_waiting: number;
+  in_work_count: number;
+  in_work_amount_kzt: number;
+  by_status: AnalyticsBucket[];
+  by_channel: AnalyticsBucket[];
+  generated_at: string;
+}

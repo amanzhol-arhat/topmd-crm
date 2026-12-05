@@ -1,0 +1,309 @@
+import { AlertCircle, Check, Loader2, Lock, Plus } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { ApiError, listProjects, listTasks, toggleTask } from "@/lib/api";
+import { cn } from "@/lib/utils";
+import type { ProjectDTO, TaskDTO, UserProfile } from "@/types/crm";
+import { CreateTaskModal } from "./CreateTaskModal";
+import { countOverdueTasks, formatDueLabel, isTaskOverdue } from "./taskUtils";
+
+type StatusFilter = "open" | "all" | "done";
+
+interface TasksPageProps {
+  user: UserProfile;
+  searchQuery?: string;
+  realtimeTick?: number;
+  onOverdueSync?: (overdueCount: number) => void;
+}
+
+const STATUS_FILTERS: { id: StatusFilter; label: string }[] = [
+  { id: "open", label: "Открытые" },
+  { id: "all", label: "Все" },
+  { id: "done", label: "Выполненные" },
+];
+
+function chipClass(active: boolean) {
+  return active
+    ? "rounded-full border border-[#1769C2] bg-[#E3EEFB] px-3 py-1 text-xs font-semibold text-[#16539A] cursor-pointer"
+    : "rounded-full border border-[#DCE3EA] bg-white px-3 py-1 text-xs text-[#5A6876] hover:bg-[#EEF2F6] cursor-pointer";
+}
+
+export function TasksPage({
+  user,
+  searchQuery = "",
+  realtimeTick = 0,
+  onOverdueSync,
+}: TasksPageProps) {
+  const isTeam = user.role === "topmd_team";
+  const canAccess = user.role !== "topmd_support";
+
+  const [tasks, setTasks] = useState<TaskDTO[]>([]);
+  const [projects, setProjects] = useState<ProjectDTO[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [pendingIds, setPendingIds] = useState<Set<string>>(new Set());
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("open");
+  const [createOpen, setCreateOpen] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const load = useCallback(async () => {
+    if (!canAccess) return;
+    try {
+      const [taskItems, projectItems] = await Promise.all([
+        listTasks(),
+        listProjects().catch(() => [] as ProjectDTO[]),
+      ]);
+      setTasks(taskItems);
+      setProjects(projectItems);
+      setError(null);
+      setNowMs(Date.now());
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Не удалось загрузить задачи");
+    } finally {
+      setLoading(false);
+    }
+  }, [canAccess]);
+
+  useEffect(() => {
+    void load();
+  }, [load, realtimeTick]);
+
+  // Пересчитываем просрочку раз в минуту без перезагрузки.
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const overdueCount = useMemo(() => countOverdueTasks(tasks, nowMs), [tasks, nowMs]);
+  const openCount = useMemo(() => tasks.filter((t) => !t.is_done).length, [tasks]);
+
+  useEffect(() => {
+    if (!loading && !error) {
+      onOverdueSync?.(overdueCount);
+    }
+  }, [overdueCount, loading, error, onOverdueSync]);
+
+  const visibleTasks = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return tasks.filter((t) => {
+      if (statusFilter === "open" && t.is_done) return false;
+      if (statusFilter === "done" && !t.is_done) return false;
+      if (q) {
+        const haystack = `${t.title} ${t.project_name ?? ""} ${t.lead_code ?? ""} ${t.assignee_label}`.toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [tasks, statusFilter, searchQuery]);
+
+  const orgNames = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of projects) map.set(p.organization_id, p.organization_name);
+    return map;
+  }, [projects]);
+
+  const handleToggle = async (task: TaskDTO) => {
+    if (pendingIds.has(task.id)) return;
+    setPendingIds((prev) => new Set(prev).add(task.id));
+    // Оптимистично переключаем чекбокс, откатываем при ошибке.
+    setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, is_done: !t.is_done } : t)));
+    try {
+      const updated = await toggleTask(task.id);
+      setTasks((prev) => prev.map((t) => (t.id === updated.id ? { ...t, ...updated } : t)));
+      setError(null);
+    } catch (err) {
+      setTasks((prev) => prev.map((t) => (t.id === task.id ? task : t)));
+      setError(err instanceof ApiError ? err.message : "Не удалось обновить задачу");
+    } finally {
+      setPendingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(task.id);
+        return next;
+      });
+    }
+  };
+
+  const handleCreated = (task: TaskDTO) => {
+    setCreateOpen(false);
+    setTasks((prev) => [task, ...prev]);
+    setNowMs(Date.now());
+  };
+
+  if (!canAccess) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-6">
+        <div className="flex max-w-md items-start gap-3 rounded-lg border border-[#DCE3EA] bg-white p-5 text-sm text-[#33414E]">
+          <Lock className="mt-0.5 h-5 w-5 shrink-0 text-[#5A6876]" />
+          <div>
+            <div className="font-semibold text-[#1B2733]">Раздел недоступен</div>
+            <p className="mt-1 text-[#5A6876]">
+              Задачи клиник и внутренние задачи TopMD не показываются роли «Поддержка TopMD».
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex-1 overflow-y-auto p-6">
+      <div className="mx-auto flex max-w-5xl flex-col gap-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <div>
+            <h1 className="text-lg font-semibold text-[#1B2733]">Задачи</h1>
+            <p className="text-xs text-[#5A6876]">
+              Открыто: <b className="text-[#1B2733]">{openCount}</b>
+              {" · "}
+              просрочено:{" "}
+              <b
+                data-testid="tasks-overdue-count"
+                className={overdueCount > 0 ? "text-[#B42323]" : "text-[#1B2733]"}
+              >
+                {overdueCount}
+              </b>
+            </p>
+          </div>
+          <div className="ml-auto">
+            <Button size="sm" onClick={() => setCreateOpen(true)}>
+              <Plus className="h-3.5 w-3.5" />
+              Задача
+            </Button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {STATUS_FILTERS.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              aria-pressed={statusFilter === f.id}
+              onClick={() => setStatusFilter(f.id)}
+              className={chipClass(statusFilter === f.id)}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+
+        {error && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-md border border-[#F8C6C6] bg-[#FDE8E8] px-3 py-2 text-xs text-[#B42323]"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        <div className="rounded-[10px] border border-[#DCE3EA] bg-white">
+          {loading ? (
+            <div className="flex items-center justify-center gap-2 p-8 text-sm text-[#5A6876]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#1769C2]" />
+              Загружаем задачи...
+            </div>
+          ) : visibleTasks.length === 0 ? (
+            <div className="p-8 text-center text-sm text-[#5A6876]">
+              {statusFilter === "open" ? "Открытых задач нет 🎉" : "Задач не найдено"}
+            </div>
+          ) : (
+            <ul aria-label="Список задач" className="divide-y divide-[#E6EBF0]">
+              {visibleTasks.map((task) => {
+                const overdue = isTaskOverdue(task, nowMs);
+                const pending = pendingIds.has(task.id);
+                return (
+                  <li
+                    key={task.id}
+                    data-testid="task-row"
+                    className="flex items-start gap-3 px-4 py-3"
+                  >
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={task.is_done}
+                      aria-label={`Отметить «${task.title}» ${task.is_done ? "невыполненной" : "выполненной"}`}
+                      disabled={pending}
+                      onClick={() => void handleToggle(task)}
+                      className={cn(
+                        "mt-px flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors cursor-pointer disabled:cursor-wait",
+                        task.is_done
+                          ? "border-[#23955B] bg-[#23955B] text-white"
+                          : "border-[#B8C4CF] bg-white hover:border-[#1769C2]",
+                      )}
+                    >
+                      {task.is_done && <Check className="h-3.5 w-3.5" />}
+                    </button>
+
+                    <div className="min-w-0 flex-1">
+                      <div
+                        className={cn(
+                          "text-sm",
+                          task.is_done ? "text-[#6B7884] line-through" : "text-[#1B2733]",
+                        )}
+                      >
+                        {task.title}
+                      </div>
+                      {(isTeam || task.project_name || task.lead_code) && (
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                          {isTeam && (
+                            <span
+                              className={cn(
+                                "rounded-md px-2 py-0.5 text-[11px] font-semibold",
+                                task.scope === "internal"
+                                  ? "bg-[#F3ECFC] text-[#5B3A99]"
+                                  : "bg-[#E2F4EA] text-[#156B3B]",
+                              )}
+                            >
+                              {task.scope === "internal"
+                                ? `Внутренняя · ${orgNames.get(task.organization_id) ?? task.organization_id}`
+                                : (orgNames.get(task.organization_id) ?? task.organization_id)}
+                            </span>
+                          )}
+                          {task.project_name && (
+                            <span className="rounded-md bg-[#F0F3F7] px-2 py-0.5 text-xs text-[#33414E]">
+                              {task.project_name}
+                            </span>
+                          )}
+                          {task.lead_code && (
+                            <span className="rounded-md bg-[#EBF3FE] px-2 py-0.5 text-xs font-medium text-[#16539A]">
+                              {task.lead_code}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <span
+                      className="hidden w-44 shrink-0 truncate pt-0.5 text-xs text-[#5A6876] md:block"
+                      title={task.assignee_label}
+                    >
+                      {task.assignee_label || "—"}
+                    </span>
+
+                    <span
+                      data-testid="task-due"
+                      className={cn(
+                        "w-28 shrink-0 pt-0.5 text-right text-xs font-semibold",
+                        overdue ? "text-[#B42323]" : "text-[#5A6876]",
+                      )}
+                    >
+                      {overdue && <span className="sr-only">Просрочено: </span>}
+                      {formatDueLabel(task.due_at, nowMs)}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </div>
+
+      <CreateTaskModal
+        open={createOpen}
+        user={user}
+        projects={projects}
+        onClose={() => setCreateOpen(false)}
+        onCreated={handleCreated}
+      />
+    </div>
+  );
+}

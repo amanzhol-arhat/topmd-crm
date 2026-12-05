@@ -134,6 +134,59 @@ func (q *Queries) GetTaskByIDAndScope(ctx context.Context, arg GetTaskByIDAndSco
 	return i, err
 }
 
+const getTaskWithRefsByIDAndScopes = `-- name: GetTaskWithRefsByIDAndScopes :one
+SELECT t.id, t.organization_id, t.project_id, t.lead_id, t.scope, t.title, t.assignee_id, t.assignee_label, t.due_at, t.is_done, t.created_at,
+       COALESCE(p.name, '')::text AS project_name,
+       COALESCE(l.code, '')::text AS lead_code
+FROM tasks t
+LEFT JOIN projects p ON p.id = t.project_id AND p.organization_id = t.organization_id
+LEFT JOIN leads l ON l.id = t.lead_id AND l.organization_id = t.organization_id
+WHERE t.id = $1 AND t.organization_id = $2 AND t.scope = ANY($3::text[])
+`
+
+type GetTaskWithRefsByIDAndScopesParams struct {
+	ID             pgtype.UUID `json:"id"`
+	OrganizationID string      `json:"organization_id"`
+	Scopes         []string    `json:"scopes"`
+}
+
+type GetTaskWithRefsByIDAndScopesRow struct {
+	ID             pgtype.UUID        `json:"id"`
+	OrganizationID string             `json:"organization_id"`
+	ProjectID      pgtype.UUID        `json:"project_id"`
+	LeadID         pgtype.UUID        `json:"lead_id"`
+	Scope          string             `json:"scope"`
+	Title          string             `json:"title"`
+	AssigneeID     pgtype.UUID        `json:"assignee_id"`
+	AssigneeLabel  string             `json:"assignee_label"`
+	DueAt          pgtype.Timestamptz `json:"due_at"`
+	IsDone         bool               `json:"is_done"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	ProjectName    string             `json:"project_name"`
+	LeadCode       string             `json:"lead_code"`
+}
+
+func (q *Queries) GetTaskWithRefsByIDAndScopes(ctx context.Context, arg GetTaskWithRefsByIDAndScopesParams) (GetTaskWithRefsByIDAndScopesRow, error) {
+	row := q.db.QueryRow(ctx, getTaskWithRefsByIDAndScopes, arg.ID, arg.OrganizationID, arg.Scopes)
+	var i GetTaskWithRefsByIDAndScopesRow
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.ProjectID,
+		&i.LeadID,
+		&i.Scope,
+		&i.Title,
+		&i.AssigneeID,
+		&i.AssigneeLabel,
+		&i.DueAt,
+		&i.IsDone,
+		&i.CreatedAt,
+		&i.ProjectName,
+		&i.LeadCode,
+	)
+	return i, err
+}
+
 const listTasksByLead = `-- name: ListTasksByLead :many
 SELECT id, organization_id, project_id, lead_id, scope, title, assignee_id, assignee_label, due_at, is_done, created_at
 FROM tasks
@@ -261,6 +314,72 @@ func (q *Queries) ListTasksByOrgAndScope(ctx context.Context, arg ListTasksByOrg
 	return items, nil
 }
 
+const listTasksWithRefsByOrgAndScopes = `-- name: ListTasksWithRefsByOrgAndScopes :many
+SELECT t.id, t.organization_id, t.project_id, t.lead_id, t.scope, t.title, t.assignee_id, t.assignee_label, t.due_at, t.is_done, t.created_at,
+       COALESCE(p.name, '')::text AS project_name,
+       COALESCE(l.code, '')::text AS lead_code
+FROM tasks t
+LEFT JOIN projects p ON p.id = t.project_id AND p.organization_id = t.organization_id
+LEFT JOIN leads l ON l.id = t.lead_id AND l.organization_id = t.organization_id
+WHERE t.organization_id = $1 AND t.scope = ANY($2::text[])
+ORDER BY t.is_done ASC, t.due_at ASC NULLS LAST, t.created_at DESC
+`
+
+type ListTasksWithRefsByOrgAndScopesParams struct {
+	OrganizationID string   `json:"organization_id"`
+	Scopes         []string `json:"scopes"`
+}
+
+type ListTasksWithRefsByOrgAndScopesRow struct {
+	ID             pgtype.UUID        `json:"id"`
+	OrganizationID string             `json:"organization_id"`
+	ProjectID      pgtype.UUID        `json:"project_id"`
+	LeadID         pgtype.UUID        `json:"lead_id"`
+	Scope          string             `json:"scope"`
+	Title          string             `json:"title"`
+	AssigneeID     pgtype.UUID        `json:"assignee_id"`
+	AssigneeLabel  string             `json:"assignee_label"`
+	DueAt          pgtype.Timestamptz `json:"due_at"`
+	IsDone         bool               `json:"is_done"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	ProjectName    string             `json:"project_name"`
+	LeadCode       string             `json:"lead_code"`
+}
+
+func (q *Queries) ListTasksWithRefsByOrgAndScopes(ctx context.Context, arg ListTasksWithRefsByOrgAndScopesParams) ([]ListTasksWithRefsByOrgAndScopesRow, error) {
+	rows, err := q.db.Query(ctx, listTasksWithRefsByOrgAndScopes, arg.OrganizationID, arg.Scopes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTasksWithRefsByOrgAndScopesRow{}
+	for rows.Next() {
+		var i ListTasksWithRefsByOrgAndScopesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrganizationID,
+			&i.ProjectID,
+			&i.LeadID,
+			&i.Scope,
+			&i.Title,
+			&i.AssigneeID,
+			&i.AssigneeLabel,
+			&i.DueAt,
+			&i.IsDone,
+			&i.CreatedAt,
+			&i.ProjectName,
+			&i.LeadCode,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const toggleTaskDone = `-- name: ToggleTaskDone :one
 UPDATE tasks
 SET is_done = NOT is_done
@@ -275,6 +394,38 @@ type ToggleTaskDoneParams struct {
 
 func (q *Queries) ToggleTaskDone(ctx context.Context, arg ToggleTaskDoneParams) (Task, error) {
 	row := q.db.QueryRow(ctx, toggleTaskDone, arg.ID, arg.OrganizationID)
+	var i Task
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.ProjectID,
+		&i.LeadID,
+		&i.Scope,
+		&i.Title,
+		&i.AssigneeID,
+		&i.AssigneeLabel,
+		&i.DueAt,
+		&i.IsDone,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const toggleTaskDoneInScopes = `-- name: ToggleTaskDoneInScopes :one
+UPDATE tasks
+SET is_done = NOT is_done
+WHERE id = $1 AND organization_id = $2 AND scope = ANY($3::text[])
+RETURNING id, organization_id, project_id, lead_id, scope, title, assignee_id, assignee_label, due_at, is_done, created_at
+`
+
+type ToggleTaskDoneInScopesParams struct {
+	ID             pgtype.UUID `json:"id"`
+	OrganizationID string      `json:"organization_id"`
+	Scopes         []string    `json:"scopes"`
+}
+
+func (q *Queries) ToggleTaskDoneInScopes(ctx context.Context, arg ToggleTaskDoneInScopesParams) (Task, error) {
+	row := q.db.QueryRow(ctx, toggleTaskDoneInScopes, arg.ID, arg.OrganizationID, arg.Scopes)
 	var i Task
 	err := row.Scan(
 		&i.ID,
@@ -322,6 +473,59 @@ func (q *Queries) UpdateTask(ctx context.Context, arg UpdateTaskParams) (Task, e
 		arg.AssigneeLabel,
 		arg.DueAt,
 		arg.IsDone,
+	)
+	var i Task
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.ProjectID,
+		&i.LeadID,
+		&i.Scope,
+		&i.Title,
+		&i.AssigneeID,
+		&i.AssigneeLabel,
+		&i.DueAt,
+		&i.IsDone,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const updateTaskInScopes = `-- name: UpdateTaskInScopes :one
+UPDATE tasks
+SET title = $1,
+    project_id = $2,
+    assignee_id = $3,
+    assignee_label = $4,
+    due_at = $5,
+    is_done = $6
+WHERE id = $7 AND organization_id = $8 AND scope = ANY($9::text[])
+RETURNING id, organization_id, project_id, lead_id, scope, title, assignee_id, assignee_label, due_at, is_done, created_at
+`
+
+type UpdateTaskInScopesParams struct {
+	Title          string             `json:"title"`
+	ProjectID      pgtype.UUID        `json:"project_id"`
+	AssigneeID     pgtype.UUID        `json:"assignee_id"`
+	AssigneeLabel  string             `json:"assignee_label"`
+	DueAt          pgtype.Timestamptz `json:"due_at"`
+	IsDone         bool               `json:"is_done"`
+	ID             pgtype.UUID        `json:"id"`
+	OrganizationID string             `json:"organization_id"`
+	Scopes         []string           `json:"scopes"`
+}
+
+func (q *Queries) UpdateTaskInScopes(ctx context.Context, arg UpdateTaskInScopesParams) (Task, error) {
+	row := q.db.QueryRow(ctx, updateTaskInScopes,
+		arg.Title,
+		arg.ProjectID,
+		arg.AssigneeID,
+		arg.AssigneeLabel,
+		arg.DueAt,
+		arg.IsDone,
+		arg.ID,
+		arg.OrganizationID,
+		arg.Scopes,
 	)
 	var i Task
 	err := row.Scan(

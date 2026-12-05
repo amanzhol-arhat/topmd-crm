@@ -2,6 +2,25 @@
 
 > После завершения каждого тикета дописывайте короткую запись сверху: дата, тикет, что сделано и какие файлы затронуты (см. `AGENTS.md`).
 
+## 2026-12-06 — CRM-9 (TOP-13): API и UI разделов «Задачи», «Проекты» и «Аналитика»
+- **SQL / sqlc (без миграций, схема БД не менялась):**
+  - `backend/internal/db/queries/tasks.sql` — `ListTasksWithRefsByOrgAndScopes`, `GetTaskWithRefsByIDAndScopes` (LEFT JOIN `projects`/`leads` в той же `organization_id`), `UpdateTaskInScopes`, `ToggleTaskDoneInScopes` (фильтр `organization_id` + `scope = ANY(...)`).
+  - `backend/internal/db/queries/projects.sql` — `ListProjectsWithCountsByOrg`, `GetProjectWithCountsByID` (счётчики заявок, активных заявок и открытых задач по разрешённым `scope`).
+  - `backend/internal/db/queries/analytics.sql` (новый) — `AnalyticsLeadsByStatus`, `AnalyticsLeadsByChannel`, `AnalyticsLeadsByType`.
+- **Backend:**
+  - `internal/service/tasks.go` — CRUD + `toggle`; клиники строго `scope = 'clinic'` своей организации, `topmd_team` — только `scope = 'internal'` всех организаций (сохранено правило CRM-3; нагрузку клиник команда видит только счётчиками в «Проектах» и «Аналитике»), `topmd_support` — `403`. Проверка `project_id` / `lead_id` / `assignee_id` в организации задачи; `scope`, `organization_id`, `lead_id` неизменяемы.
+  - `internal/service/projects.go` (новый) — карточки со счётчиками (`open_tasks_count`: клиники — только `clinic`, `topmd_team` — `clinic` + `internal`); клиники читают только свою организацию, создание/правка — только `topmd_team`.
+  - `internal/service/analytics.go` (новый) — KPI по формулам прототипа (`Заявок всего`, `Записаны %`, `Ночные перезвоны` + ждут звонка, `В работе на сумму`) и гистограммы по этапам/каналам; `topmd_support` — только `support_access = true`.
+  - `internal/http/{tasks,projects,analytics}.go`, `internal/http/router.go`, `cmd/server/main.go` — роуты `POST/PATCH /api/tasks`, `POST /api/tasks/{id}/toggle`, `GET/POST/PATCH /api/projects`, `GET /api/analytics/summary`.
+- **Frontend:**
+  - `src/components/tasks/` — `TasksPage` (чек-лист, оптимистичный `toggle` с откатом, фильтры «Открытые/Все/Выполненные», для `topmd_team` — бейдж организации, просрочка `#B42323`, синхронизация бейджа «Задачи»), `CreateTaskModal` (`+ Задача`, срок по Алматы `+05:00`), `taskUtils`.
+  - `src/components/projects/ProjectsPage.tsx` — сетка карточек с бейджами `Прод/Тест/Пилот/Разработка`, тегами, «Сейчас» / «Следующий шаг», счётчиками.
+  - `src/components/analytics/AnalyticsPage.tsx` — 4 KPI-карточки + 2 горизонтальные гистограммы с подсказками; пересчёт по SSE `realtimeTick`.
+  - `src/App.tsx`, `src/lib/api.ts`, `src/types/crm.ts` — подключение разделов, API-клиент и типы.
+- **Тесты:** `internal/http/modules_test.go` (матрица RBAC/изоляции задач, CRUD, счётчики проектов, KPI и пересчёт после перевода заявки в «Записан», изоляция аналитики), `internal/service/analytics_test.go`, проверки CRM-3 в `security_test.go` (`topmd_team` видит только `internal`) не менялись; фронтенд — `TasksPage.test.tsx`, `ProjectsPage.test.tsx`, `AnalyticsPage.test.tsx`.
+- **Документация:** `docs/CONTRACTS.md` — матрица ролей, таблица эндпоинтов и раздел 2.5.
+- **Проверка:** `make check` — `0` ошибок.
+
 ## 2026-12-06 — CRM-11 (TOP-15): Маршрутизация адаптера `topmd-middlelayer` по `organization_id`
 - **Реестр клиентов 1С (`backend/internal/adapters/middlelayer/registry.go`):**
   - Интерфейс `ClientRegistry.ClientForOrg(orgID)` и неизменяемый `StaticRegistry`. Общего клиента «по умолчанию» нет: клиника без интеграции получает `ErrIntegrationNotConfigured` (fail-closed).

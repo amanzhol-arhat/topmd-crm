@@ -9,6 +9,11 @@ import (
 )
 
 type Querier interface {
+	AnalyticsLeadsByChannel(ctx context.Context, organizationID string) ([]AnalyticsLeadsByChannelRow, error)
+	// Агрегаты для раздела «Аналитика» (GET /api/analytics/summary).
+	// Каждый запрос считается строго в рамках одной organization_id; сводка по нескольким клиникам собирается в сервисе.
+	AnalyticsLeadsByStatus(ctx context.Context, organizationID string) ([]AnalyticsLeadsByStatusRow, error)
+	AnalyticsLeadsByType(ctx context.Context, arg AnalyticsLeadsByTypeParams) (AnalyticsLeadsByTypeRow, error)
 	CreateAuditLog(ctx context.Context, arg CreateAuditLogParams) (AuditLog, error)
 	CreateAutomationRule(ctx context.Context, arg CreateAutomationRuleParams) (AutomationRule, error)
 	CreateContact(ctx context.Context, arg CreateContactParams) (Contact, error)
@@ -41,8 +46,10 @@ type Querier interface {
 	GetLeadWithContactByID(ctx context.Context, arg GetLeadWithContactByIDParams) (GetLeadWithContactByIDRow, error)
 	GetOrganizationByID(ctx context.Context, id string) (Organization, error)
 	GetProjectByID(ctx context.Context, arg GetProjectByIDParams) (Project, error)
+	GetProjectWithCountsByID(ctx context.Context, arg GetProjectWithCountsByIDParams) (GetProjectWithCountsByIDRow, error)
 	GetTaskByID(ctx context.Context, arg GetTaskByIDParams) (Task, error)
 	GetTaskByIDAndScope(ctx context.Context, arg GetTaskByIDAndScopeParams) (Task, error)
+	GetTaskWithRefsByIDAndScopes(ctx context.Context, arg GetTaskWithRefsByIDAndScopesParams) (GetTaskWithRefsByIDAndScopesRow, error)
 	GetUserByEmail(ctx context.Context, email string) (User, error)
 	GetUserByID(ctx context.Context, arg GetUserByIDParams) (User, error)
 	HealthPing(ctx context.Context) (int32, error)
@@ -59,13 +66,16 @@ type Querier interface {
 	ListMessagesByDialog(ctx context.Context, arg ListMessagesByDialogParams) ([]Message, error)
 	ListOrganizations(ctx context.Context) ([]Organization, error)
 	ListProjectsByOrg(ctx context.Context, organizationID string) ([]Project, error)
+	ListProjectsWithCountsByOrg(ctx context.Context, arg ListProjectsWithCountsByOrgParams) ([]ListProjectsWithCountsByOrgRow, error)
 	ListTasksByLead(ctx context.Context, arg ListTasksByLeadParams) ([]Task, error)
 	ListTasksByOrg(ctx context.Context, organizationID string) ([]Task, error)
 	ListTasksByOrgAndScope(ctx context.Context, arg ListTasksByOrgAndScopeParams) ([]Task, error)
+	ListTasksWithRefsByOrgAndScopes(ctx context.Context, arg ListTasksWithRefsByOrgAndScopesParams) ([]ListTasksWithRefsByOrgAndScopesRow, error)
 	ListUsersByOrg(ctx context.Context, organizationID string) ([]User, error)
 	LockLeadOrgSequence(ctx context.Context, organizationID string) error
 	NextLeadCodeNumber(ctx context.Context, organizationID string) (int32, error)
 	ToggleTaskDone(ctx context.Context, arg ToggleTaskDoneParams) (Task, error)
+	ToggleTaskDoneInScopes(ctx context.Context, arg ToggleTaskDoneInScopesParams) (Task, error)
 	TouchLeadUpdatedAt(ctx context.Context, arg TouchLeadUpdatedAtParams) (Lead, error)
 	UpdateContact(ctx context.Context, arg UpdateContactParams) (Contact, error)
 	UpdateDialogLastMessage(ctx context.Context, arg UpdateDialogLastMessageParams) (Dialog, error)
@@ -74,6 +84,7 @@ type Querier interface {
 	UpdateLeadStatus(ctx context.Context, arg UpdateLeadStatusParams) (Lead, error)
 	UpdateProject(ctx context.Context, arg UpdateProjectParams) (Project, error)
 	UpdateTask(ctx context.Context, arg UpdateTaskParams) (Task, error)
+	UpdateTaskInScopes(ctx context.Context, arg UpdateTaskInScopesParams) (Task, error)
 	UpdateUserActive(ctx context.Context, arg UpdateUserActiveParams) (User, error)
 	UpsertContactByID(ctx context.Context, arg UpsertContactByIDParams) (Contact, error)
 	UpsertContactByIGUsername(ctx context.Context, arg UpsertContactByIGUsernameParams) (Contact, error)

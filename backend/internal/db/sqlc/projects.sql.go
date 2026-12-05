@@ -95,6 +95,61 @@ func (q *Queries) GetProjectByID(ctx context.Context, arg GetProjectByIDParams) 
 	return i, err
 }
 
+const getProjectWithCountsByID = `-- name: GetProjectWithCountsByID :one
+SELECT p.id, p.organization_id, p.name, p.channel, p.state, p.tags, p.current_status, p.next_step, p.created_at,
+       (SELECT COUNT(*) FROM leads l
+         WHERE l.organization_id = p.organization_id AND l.project_id = p.id)::int AS leads_count,
+       (SELECT COUNT(*) FROM leads l
+         WHERE l.organization_id = p.organization_id AND l.project_id = p.id
+           AND l.status IN ('new', 'work', 'cb'))::int AS active_leads_count,
+       (SELECT COUNT(*) FROM tasks t
+         WHERE t.organization_id = p.organization_id AND t.project_id = p.id
+           AND t.is_done = false AND t.scope = ANY($1::text[]))::int AS open_tasks_count
+FROM projects p
+WHERE p.id = $2 AND p.organization_id = $3
+`
+
+type GetProjectWithCountsByIDParams struct {
+	TaskScopes     []string    `json:"task_scopes"`
+	ID             pgtype.UUID `json:"id"`
+	OrganizationID string      `json:"organization_id"`
+}
+
+type GetProjectWithCountsByIDRow struct {
+	ID               pgtype.UUID        `json:"id"`
+	OrganizationID   string             `json:"organization_id"`
+	Name             string             `json:"name"`
+	Channel          string             `json:"channel"`
+	State            string             `json:"state"`
+	Tags             []string           `json:"tags"`
+	CurrentStatus    string             `json:"current_status"`
+	NextStep         string             `json:"next_step"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	LeadsCount       int32              `json:"leads_count"`
+	ActiveLeadsCount int32              `json:"active_leads_count"`
+	OpenTasksCount   int32              `json:"open_tasks_count"`
+}
+
+func (q *Queries) GetProjectWithCountsByID(ctx context.Context, arg GetProjectWithCountsByIDParams) (GetProjectWithCountsByIDRow, error) {
+	row := q.db.QueryRow(ctx, getProjectWithCountsByID, arg.TaskScopes, arg.ID, arg.OrganizationID)
+	var i GetProjectWithCountsByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.Name,
+		&i.Channel,
+		&i.State,
+		&i.Tags,
+		&i.CurrentStatus,
+		&i.NextStep,
+		&i.CreatedAt,
+		&i.LeadsCount,
+		&i.ActiveLeadsCount,
+		&i.OpenTasksCount,
+	)
+	return i, err
+}
+
 const listProjectsByOrg = `-- name: ListProjectsByOrg :many
 SELECT id, organization_id, name, channel, state, tags, current_status, next_step, created_at
 FROM projects
@@ -121,6 +176,74 @@ func (q *Queries) ListProjectsByOrg(ctx context.Context, organizationID string) 
 			&i.CurrentStatus,
 			&i.NextStep,
 			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProjectsWithCountsByOrg = `-- name: ListProjectsWithCountsByOrg :many
+SELECT p.id, p.organization_id, p.name, p.channel, p.state, p.tags, p.current_status, p.next_step, p.created_at,
+       (SELECT COUNT(*) FROM leads l
+         WHERE l.organization_id = p.organization_id AND l.project_id = p.id)::int AS leads_count,
+       (SELECT COUNT(*) FROM leads l
+         WHERE l.organization_id = p.organization_id AND l.project_id = p.id
+           AND l.status IN ('new', 'work', 'cb'))::int AS active_leads_count,
+       (SELECT COUNT(*) FROM tasks t
+         WHERE t.organization_id = p.organization_id AND t.project_id = p.id
+           AND t.is_done = false AND t.scope = ANY($1::text[]))::int AS open_tasks_count
+FROM projects p
+WHERE p.organization_id = $2
+ORDER BY CASE p.state WHEN 'prod' THEN 0 WHEN 'test' THEN 1 WHEN 'pilot' THEN 2 ELSE 3 END, p.name ASC
+`
+
+type ListProjectsWithCountsByOrgParams struct {
+	TaskScopes     []string `json:"task_scopes"`
+	OrganizationID string   `json:"organization_id"`
+}
+
+type ListProjectsWithCountsByOrgRow struct {
+	ID               pgtype.UUID        `json:"id"`
+	OrganizationID   string             `json:"organization_id"`
+	Name             string             `json:"name"`
+	Channel          string             `json:"channel"`
+	State            string             `json:"state"`
+	Tags             []string           `json:"tags"`
+	CurrentStatus    string             `json:"current_status"`
+	NextStep         string             `json:"next_step"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	LeadsCount       int32              `json:"leads_count"`
+	ActiveLeadsCount int32              `json:"active_leads_count"`
+	OpenTasksCount   int32              `json:"open_tasks_count"`
+}
+
+func (q *Queries) ListProjectsWithCountsByOrg(ctx context.Context, arg ListProjectsWithCountsByOrgParams) ([]ListProjectsWithCountsByOrgRow, error) {
+	rows, err := q.db.Query(ctx, listProjectsWithCountsByOrg, arg.TaskScopes, arg.OrganizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListProjectsWithCountsByOrgRow{}
+	for rows.Next() {
+		var i ListProjectsWithCountsByOrgRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrganizationID,
+			&i.Name,
+			&i.Channel,
+			&i.State,
+			&i.Tags,
+			&i.CurrentStatus,
+			&i.NextStep,
+			&i.CreatedAt,
+			&i.LeadsCount,
+			&i.ActiveLeadsCount,
+			&i.OpenTasksCount,
 		); err != nil {
 			return nil, err
 		}
