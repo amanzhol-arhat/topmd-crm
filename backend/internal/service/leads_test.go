@@ -228,6 +228,15 @@ func (s *memLeadStore) GetLeadByID(_ context.Context, arg sqlc.GetLeadByIDParams
 	return l, nil
 }
 
+func (s *memLeadStore) GetLeadByCode(_ context.Context, arg sqlc.GetLeadByCodeParams) (sqlc.Lead, error) {
+	for _, l := range s.leads {
+		if l.OrganizationID == arg.OrganizationID && l.Code == arg.Code {
+			return l, nil
+		}
+	}
+	return sqlc.Lead{}, pgx.ErrNoRows
+}
+
 func (s *memLeadStore) GetLeadWithContactByID(_ context.Context, arg sqlc.GetLeadWithContactByIDParams) (sqlc.GetLeadWithContactByIDRow, error) {
 	l, ok := s.leads[FormatUUID(arg.ID)]
 	if !ok || l.OrganizationID != arg.OrganizationID {

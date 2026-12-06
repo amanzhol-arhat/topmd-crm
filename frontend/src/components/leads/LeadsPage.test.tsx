@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LeadsPage } from "./LeadsPage";
 import type { LeadDetailDTO, LeadDTO, UserProfile } from "@/types/crm";
 
@@ -117,6 +117,10 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe("LeadsPage: Kanban/List, filters, DnD, Drawer quick actions, 1C booking & PII reveal", () => {
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/leads");
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -150,7 +154,7 @@ describe("LeadsPage: Kanban/List, filters, DnD, Drawer quick actions, 1C booking
         return jsonResponse(buildListResponse(currentLeads));
       }
 
-      if (url === "/api/leads/lead-1041" && method === "GET") {
+      if (url === "/api/leads/L-1041" && method === "GET") {
         return jsonResponse(lead1041Detail);
       }
 
@@ -270,7 +274,7 @@ describe("LeadsPage: Kanban/List, filters, DnD, Drawer quick actions, 1C booking
         detail = { ...detail, status: body.status };
         return jsonResponse(detail);
       }
-      if (url === "/api/leads/lead-1041" && method === "GET") {
+      if (url === "/api/leads/L-1041" && method === "GET") {
         return jsonResponse(detail);
       }
       if (url === "/api/1c/catalog") {
@@ -404,7 +408,7 @@ describe("LeadsPage: Kanban/List, filters, DnD, Drawer quick actions, 1C booking
       if (url === "/api/leads") {
         return jsonResponse(buildListResponse([maskedLead]));
       }
-      if (url === "/api/leads/lead-1041") {
+      if (url === "/api/leads/L-1041") {
         return jsonResponse({ ...maskedLead, timeline: [] });
       }
       if (url === "/api/contacts/contact-1041/reveal" && method === "POST") {
@@ -472,7 +476,7 @@ describe("LeadsPage: Kanban/List, filters, DnD, Drawer quick actions, 1C booking
           deduplicated: true,
         });
       }
-      if (url === "/api/leads/lead-1041" && method === "GET") {
+      if (url === "/api/leads/L-1041" && method === "GET") {
         return jsonResponse({ ...LEAD_VOICE, timeline: [] });
       }
       return jsonResponse({}, 404);
@@ -554,10 +558,10 @@ describe("LeadsPage: Kanban/List, filters, DnD, Drawer quick actions, 1C booking
       if (url === "/api/leads" && method === "GET") {
         return jsonResponse(buildListResponse(currentLeads));
       }
-      if (url === "/api/leads/lead-1031" && method === "GET") {
+      if (url === "/api/leads/L-1031" && method === "GET") {
         return jsonResponse(bookedDetail);
       }
-      if (url === "/api/leads/lead-1040" && method === "GET") {
+      if (url === "/api/leads/L-1040" && method === "GET") {
         return jsonResponse(waDetail);
       }
       if (url === "/api/1c/catalog") {
@@ -840,5 +844,133 @@ describe("LeadsPage: Kanban/List, filters, DnD, Drawer quick actions, 1C booking
       ).toBeInTheDocument();
     });
     expect(patchCalls).toBe(0);
+  });
+});
+
+describe("LeadsPage: deep links and screen state in the URL (CRM-25)", () => {
+  const detail1041: LeadDetailDTO = { ...LEAD_VOICE, timeline: [] };
+
+  function stubLeadsApi() {
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.startsWith("/api/leads?") || url === "/api/leads") {
+        const items = url.includes("channel=wa")
+          ? [LEAD_WA]
+          : [LEAD_VOICE, LEAD_WA];
+        return jsonResponse(buildListResponse(items));
+      }
+      if (url === "/api/leads/L-1041") {
+        return jsonResponse(detail1041);
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return calls;
+  }
+
+  function renderPage() {
+    return render(
+      <LeadsPage user={OPERATOR_USER} searchQuery="" onBadgesSync={vi.fn()} />,
+    );
+  }
+
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/leads");
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("opens the lead drawer from /leads/L-1041 and returns to /leads on close", async () => {
+    const calls = stubLeadsApi();
+    window.history.replaceState(null, "", "/leads/L-1041");
+    renderPage();
+
+    const drawer = await screen.findByTestId("lead-drawer");
+    expect(
+      await within(drawer).findByRole("heading", { name: "L-1041" }),
+    ).toBeInTheDocument();
+    expect(calls).toContain("/api/leads/L-1041");
+
+    fireEvent.click(within(drawer).getByRole("button", { name: "Закрыть карточку" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("lead-drawer")).not.toBeInTheDocument();
+    });
+    expect(window.location.pathname).toBe("/leads");
+  });
+
+  it("puts the opened lead into the URL and closes it on browser Back", async () => {
+    stubLeadsApi();
+    renderPage();
+
+    fireEvent.click(await screen.findByTestId("lead-card-L-1041"));
+    await screen.findByTestId("lead-drawer");
+    expect(window.location.pathname).toBe("/leads/L-1041");
+
+    // Browser "Back": the history entry before opening the card is /leads.
+    act(() => {
+      window.history.replaceState(null, "", "/leads");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("lead-drawer")).not.toBeInTheDocument();
+    });
+
+    // Browser "Forward" reopens it.
+    act(() => {
+      window.history.replaceState(null, "", "/leads/L-1041");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(await screen.findByTestId("lead-drawer")).toBeInTheDocument();
+  });
+
+  it("restores list view and channel filter from the URL and writes changes back", async () => {
+    const calls = stubLeadsApi();
+    window.history.replaceState(null, "", "/leads?view=list&channel=wa");
+    renderPage();
+
+    expect(await screen.findByTestId("leads-table")).toBeInTheDocument();
+    expect(screen.queryByTestId("leads-kanban")).not.toBeInTheDocument();
+    expect(await screen.findByTestId("lead-row-L-1040")).toBeInTheDocument();
+    expect(screen.queryByTestId("lead-row-L-1041")).not.toBeInTheDocument();
+    expect(calls.some((u) => u.includes("channel=wa"))).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Канбан" }));
+    expect(await screen.findByTestId("leads-kanban")).toBeInTheDocument();
+    expect(window.location.search).toBe("?channel=wa");
+
+    fireEvent.click(screen.getByRole("button", { name: "Все" }));
+    await waitFor(() => expect(window.location.search).toBe(""));
+
+    fireEvent.click(screen.getByRole("button", { name: "Список" }));
+    expect(await screen.findByTestId("leads-table")).toBeInTheDocument();
+    expect(window.location.search).toBe("?view=list");
+
+    // Opening a card keeps the list state in the URL.
+    fireEvent.click(await screen.findByTestId("lead-row-L-1041"));
+    await screen.findByTestId("lead-drawer");
+    expect(`${window.location.pathname}${window.location.search}`).toBe(
+      "/leads/L-1041?view=list",
+    );
+  });
+
+  it("shows «Заявка не найдена» for an unknown or foreign lead code", async () => {
+    stubLeadsApi();
+    window.history.replaceState(null, "", "/leads/L-9999");
+    renderPage();
+
+    const notFound = await screen.findByTestId("lead-not-found");
+    expect(within(notFound).getByText("Заявка не найдена")).toBeInTheDocument();
+    expect(within(notFound).getByText(/L-9999/)).toBeInTheDocument();
+
+    fireEvent.click(within(notFound).getByRole("button", { name: "К списку заявок" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("lead-drawer")).not.toBeInTheDocument();
+    });
+    expect(window.location.pathname).toBe("/leads");
   });
 });

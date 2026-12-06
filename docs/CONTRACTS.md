@@ -51,7 +51,7 @@
 | `GET` | `/api/analytics/summary` | `clinic_operator`, `clinic_admin`, `topmd_team`, `topmd_support` | KPI «Аналитики» (без PII): клиники — своя организация; `topmd_team` — все (опц. `?organization_id=`); `topmd_support` — только `support_access = true` | implemented (CRM-9) |
 | `GET` | `/api/audit-logs` | `clinic_admin` | Просмотр последних записей `audit_logs` строго по своей `organization_id` (опц. `?limit=50`, макс. `200`) | implemented (CRM-3) |
 | `GET` | `/api/leads` | `clinic_operator`, `clinic_admin`, `topmd_support` | Список заявок с фильтрами `?channel=all\|voice\|wa\|ig&status=&q=` и агрегатами (`total_count`, `in_work_count`, `in_work_amount_kzt`, `by_status`); для `topmd_support` — PII Masking и только клиники с `support_access = true` | implemented (CRM-4) |
-| `GET` | `/api/leads/{id}` | `clinic_operator`, `clinic_admin`, `topmd_support` | Детальная карточка заявки с `contact`, `ai_summary` и отсортированным массивом `timeline` (`lead_events`) | implemented (CRM-4) |
+| `GET` | `/api/leads/{id}` | `clinic_operator`, `clinic_admin`, `topmd_support` | Детальная карточка заявки с `contact`, `ai_summary` и отсортированным массивом `timeline` (`lead_events`). `{id}` — UUID **или код заявки** (`L-1041`, регистр не важен) для ссылок `/leads/:code`; код ищется только в своей клинике (для поддержки — в клиниках с `support_access`), чужой/несуществующий → `404` | implemented (CRM-4, CRM-25) |
 | `POST` | `/api/leads` | `clinic_operator`, `clinic_admin` | Создание ручной заявки (`lead_type = 'Вручную'`, автокод `L-XXXX`, upsert контакта) с автосклейкой повторов того же контакта за 1 час в активную заявку (`new`/`work`/`cb`) внутри `pgx.Tx` | implemented (CRM-4) |
 | `PATCH` | `/api/leads/{id}` | `clinic_operator`, `clinic_admin` | Частичное обновление этапа (`new\|work\|cb\|done\|nocall\|ref`), суммы `amount_kzt`, ответственного (строго из той же `organization_id`), запроса `need`, `ai_summary`, `external_ref` + запись в `lead_events` в `pgx.Tx` | implemented (CRM-4) |
 | `POST` | `/api/leads/{id}/take` | `clinic_operator`, `clinic_admin` | Быстрое действие «Взять в работу»: `status = 'work'`, `assignee_id = currentUser`, `assignee_label = full_name` + запись в `lead_events` в `pgx.Tx` | implemented (CRM-4) |
@@ -162,6 +162,7 @@
   - Errors: `400 Bad Request` (невалидный `channel`/`status`), `401 Unauthorized`, `403 Forbidden`.
 
 - **`GET /api/leads/{id}`**
+  - `{id}` — UUID заявки или её код (`L-1041`, `l-1041`). Код уникален только внутри организации, поэтому поиск по коду всегда ограничен `organization_id` пользователя (`topmd_support` — клиниками с `support_access = true` либо `?organization_id=`). Заявка другой клиники и несуществующий код → `404 not found`, как и для UUID. Остальные методы `/api/leads/{id}/*` принимают только UUID.
   - Response `200 OK`: поля заявки (`LeadDTO`) + отсортированный по `created_at ASC` массив `timeline`:
     ```json
     {
@@ -375,6 +376,18 @@
   - Фронтенд перезапрашивает сводку на каждое SSE-событие `lead.*` / `dialog.*` (`realtimeTick`), поэтому KPI пересчитываются без перезагрузки страницы.
 
 ---
+
+### 2.7. Адреса страниц фронтенда (CRM-25)
+
+SPA-роутер (`frontend/src/lib/router.ts`, `history.pushState`, без сторонних библиотек) понимает пути вида `/<раздел>/<параметр>...?query`. Сервер отдаёт `index.html` на любой путь (`spaFileServer`).
+
+| Адрес | Что открывается |
+| :--- | :--- |
+| `/leads` | Заявки. Query: `view=list` (по умолчанию канбан), `channel=voice\|wa\|ig`, `org=<organization_id>` (только `topmd_support`) |
+| `/leads/:code` | Заявки + карточка заявки `:code` (`L-1041`); те же query. Чужая или несуществующая заявка → «Заявка не найдена» |
+| `/login?next=<путь>` | Вход; после входа возврат на `next` (только относительные пути приложения, не `//…` и не внешние адреса) |
+
+Открытие и закрытие карточки добавляют запись в историю браузера (работают «назад»/«вперёд»); смена вида и фильтров заменяет текущую запись. Следующие разделы добавляют свои вложенные пути (`/contacts/:id`, `/tasks/:id`) через `params` из `useAppRouter()`.
 
 ## 3. Внешние интеграции (исходящие)
 

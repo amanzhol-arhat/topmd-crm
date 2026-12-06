@@ -60,6 +60,7 @@ type LeadStore interface {
 	UpsertContactByIGUsername(ctx context.Context, arg sqlc.UpsertContactByIGUsernameParams) (sqlc.Contact, error)
 	CreateContact(ctx context.Context, arg sqlc.CreateContactParams) (sqlc.Contact, error)
 	GetLeadByID(ctx context.Context, arg sqlc.GetLeadByIDParams) (sqlc.Lead, error)
+	GetLeadByCode(ctx context.Context, arg sqlc.GetLeadByCodeParams) (sqlc.Lead, error)
 	GetLeadWithContactByID(ctx context.Context, arg sqlc.GetLeadWithContactByIDParams) (sqlc.GetLeadWithContactByIDRow, error)
 	ListLeadsWithContactFiltered(ctx context.Context, arg sqlc.ListLeadsWithContactFilteredParams) ([]sqlc.ListLeadsWithContactFilteredRow, error)
 	FindRecentActiveLeadByContact(ctx context.Context, arg sqlc.FindRecentActiveLeadByContactParams) (sqlc.Lead, error)
@@ -421,6 +422,61 @@ func (s *LeadService) ListLeads(ctx context.Context, p Principal, filter ListLea
 }
 
 // GetLead returns a single lead with its contact, AI summary, and sorted timeline.
+// GetLeadByRef resolves a lead by UUID or by its human-readable code (e.g. "L-1041")
+// so that deep links like /leads/L-1041 work. Codes are unique only within an
+// organization, so the lookup is always scoped to the caller's tenant(s); a lead of
+// another clinic resolves to ErrNotFound, exactly like the UUID path.
+func (s *LeadService) GetLeadByRef(ctx context.Context, p Principal, ref string, requestedOrgID string) (LeadDetailDTO, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return LeadDetailDTO{}, fmt.Errorf("%w: empty lead reference", ErrBadRequest)
+	}
+	if leadID, err := ParseUUID(ref); err == nil {
+		return s.GetLead(ctx, p, leadID, requestedOrgID)
+	}
+	if s.store == nil {
+		return LeadDetailDTO{}, ErrUnauthorized
+	}
+
+	code := strings.ToUpper(ref)
+	switch p.Role {
+	case RoleClinicOperator, RoleClinicAdmin:
+		lead, err := s.store.GetLeadByCode(ctx, sqlc.GetLeadByCodeParams{
+			OrganizationID: p.OrganizationID,
+			Code:           code,
+		})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return LeadDetailDTO{}, ErrNotFound
+			}
+			return LeadDetailDTO{}, fmt.Errorf("get lead by code: %w", err)
+		}
+		return s.GetLead(ctx, p, lead.ID, requestedOrgID)
+
+	case RoleTopMDSupport:
+		orgIDs, err := s.resolveSupportOrgs(ctx, requestedOrgID)
+		if err != nil {
+			return LeadDetailDTO{}, err
+		}
+		for _, orgID := range orgIDs {
+			lead, err := s.store.GetLeadByCode(ctx, sqlc.GetLeadByCodeParams{
+				OrganizationID: orgID,
+				Code:           code,
+			})
+			if err == nil {
+				return s.GetLead(ctx, p, lead.ID, orgID)
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return LeadDetailDTO{}, fmt.Errorf("get support lead by code: %w", err)
+			}
+		}
+		return LeadDetailDTO{}, ErrNotFound
+
+	default:
+		return LeadDetailDTO{}, ErrForbidden
+	}
+}
+
 func (s *LeadService) GetLead(ctx context.Context, p Principal, leadID pgtype.UUID, requestedOrgID string) (LeadDetailDTO, error) {
 	if s.store == nil {
 		return LeadDetailDTO{}, ErrUnauthorized
