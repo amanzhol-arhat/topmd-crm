@@ -973,4 +973,80 @@ describe("LeadsPage: deep links and screen state in the URL (CRM-25)", () => {
     });
     expect(window.location.pathname).toBe("/leads");
   });
+
+  it("creates a task bound to the lead from LeadDrawer «Задача» button (CRM-20)", async () => {
+    let createdPayload: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.startsWith("/api/leads?") || url === "/api/leads") {
+        return jsonResponse(buildListResponse([LEAD_VOICE]));
+      }
+      if (url === "/api/leads/L-1041" || url === `/api/leads/${LEAD_VOICE.id}`) {
+        return jsonResponse(detail1041);
+      }
+      if (url === "/api/projects") {
+        return jsonResponse({ items: [] });
+      }
+      if (url === "/api/users") {
+        return jsonResponse({
+          items: [
+            {
+              id: OPERATOR_USER.id,
+              organization_id: "rakhat",
+              email: OPERATOR_USER.email,
+              full_name: OPERATOR_USER.full_name,
+              role: "clinic_operator",
+              is_active: true,
+              must_change_password: false,
+              created_at: "2026-12-05T10:00:00Z",
+            },
+          ],
+        });
+      }
+      if (url === "/api/tasks" && method === "POST") {
+        createdPayload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return jsonResponse(
+          {
+            id: "task-from-lead-1",
+            organization_id: "rakhat",
+            lead_id: LEAD_VOICE.id,
+            lead_code: LEAD_VOICE.code,
+            scope: "clinic",
+            title: createdPayload.title,
+            assignee_id: OPERATOR_USER.id,
+            assignee_label: OPERATOR_USER.full_name,
+            is_done: false,
+            created_at: "2026-12-06T12:00:00Z",
+          },
+          201,
+        );
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    window.history.replaceState(null, "", "/leads/L-1041");
+    renderPage();
+
+    const drawer = await screen.findByTestId("lead-drawer");
+    const taskBtn = await within(drawer).findByTestId("lead-create-task-btn");
+    fireEvent.click(taskBtn);
+
+    const dialog = await screen.findByRole("dialog", { name: "Новая задача" });
+    expect(within(dialog).getByTestId("create-task-linked-lead")).toHaveTextContent(
+      "L-1041",
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Создать задачу" }));
+
+    await waitFor(() => {
+      expect(createdPayload).toMatchObject({
+        lead_id: LEAD_VOICE.id,
+        title: "Перезвонить по заявке L-1041",
+      });
+    });
+    expect(
+      await within(drawer).findByText(/Создана задача.*по заявке L-1041/),
+    ).toBeInTheDocument();
+  });
 });

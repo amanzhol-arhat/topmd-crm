@@ -127,14 +127,10 @@ func NewRouter(opts RouterOptions) http.Handler {
 					tr.Post("/tasks", th.Create)
 					tr.Patch("/tasks/{id}", th.Update)
 					tr.Post("/tasks/{id}/toggle", th.Toggle)
+					tr.Delete("/tasks/{id}", th.Delete)
 
 					tr.Get("/projects", ph.List)
 				})
-
-				authed.With(RequireRoles(
-					service.RoleClinicAdmin,
-					service.RoleTopMDTeam,
-				)).Delete("/tasks/{id}", th.Delete)
 
 				authed.With(RequireRoles(service.RoleTopMDTeam)).Group(func(pr chi.Router) {
 					pr.Post("/projects", ph.Create)

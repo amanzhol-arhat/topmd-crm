@@ -364,18 +364,24 @@ func (s *TaskService) ToggleTask(ctx context.Context, p Principal, taskID pgtype
 }
 
 // DeleteTask permanently deletes a visible task.
-// Allowed strictly for clinic_admin (scope = 'clinic' in their own organization)
-// and topmd_team (scope = 'internal'). clinic_operator and topmd_support receive ErrForbidden.
+// Allowed for clinic_admin (any scope = 'clinic' task in own organization),
+// clinic_operator (only their own assigned scope = 'clinic' task in own organization),
+// and topmd_team (scope = 'internal'). topmd_support receives ErrForbidden.
 func (s *TaskService) DeleteTask(ctx context.Context, p Principal, taskID pgtype.UUID, requestedOrgID string) error {
 	if s.store == nil {
 		return ErrUnauthorized
 	}
-	if p.Role != RoleClinicAdmin && p.Role != RoleTopMDTeam {
+	if p.Role != RoleClinicOperator && p.Role != RoleClinicAdmin && p.Role != RoleTopMDTeam {
 		return ErrForbidden
 	}
 	current, scopes, err := s.locateTask(ctx, p, taskID, requestedOrgID)
 	if err != nil {
 		return err
+	}
+	if p.Role == RoleClinicOperator {
+		if !current.AssigneeID.Valid || FormatUUID(current.AssigneeID) != FormatUUID(p.UserID) {
+			return ErrForbidden
+		}
 	}
 	affected, err := s.store.DeleteTaskInScopes(ctx, sqlc.DeleteTaskInScopesParams{
 		ID:             current.ID,

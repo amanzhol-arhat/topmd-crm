@@ -1,21 +1,32 @@
-import { AlertCircle } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { AlertCircle, Link2 } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { ApiError, createTask } from "@/lib/api";
 import type {
   CreateTaskPayload,
+  LeadDTO,
   ProjectDTO,
+  StaffUserDTO,
   TaskDTO,
   UserProfile,
 } from "@/types/crm";
 import { almatyLocalInputToRFC3339 } from "./taskUtils";
 
+export interface TaskLeadBinding {
+  id: string;
+  code: string;
+  need?: string;
+}
+
 interface CreateTaskModalProps {
   open: boolean;
   user: UserProfile;
   projects: ProjectDTO[];
+  staff?: StaffUserDTO[];
+  leads?: LeadDTO[];
+  defaultLead?: TaskLeadBinding | null;
   onClose: () => void;
   onCreated: (task: TaskDTO) => void;
 }
@@ -27,13 +38,17 @@ export function CreateTaskModal({
   open,
   user,
   projects,
+  staff = [],
+  leads = [],
+  defaultLead = null,
   onClose,
   onCreated,
 }: CreateTaskModalProps) {
   const isTeam = user.role === "topmd_team";
   const [title, setTitle] = useState("");
   const [projectId, setProjectId] = useState("");
-  const [assigneeLabel, setAssigneeLabel] = useState("");
+  const [leadId, setLeadId] = useState("");
+  const [assigneeId, setAssigneeId] = useState("");
   const [due, setDue] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -41,15 +56,30 @@ export function CreateTaskModal({
   const reset = () => {
     setTitle("");
     setProjectId("");
-    setAssigneeLabel("");
+    setLeadId(defaultLead?.id ?? "");
+    setAssigneeId("");
     setDue("");
     setError(null);
   };
+
+  useEffect(() => {
+    if (!open) return;
+    setLeadId(defaultLead?.id ?? "");
+    setTitle(
+      defaultLead ? `Перезвонить по заявке ${defaultLead.code}` : "",
+    );
+    setProjectId("");
+    setAssigneeId("");
+    setDue("");
+    setError(null);
+  }, [open, defaultLead]);
 
   const handleClose = () => {
     reset();
     onClose();
   };
+
+  const activeColleagues = staff.filter((s) => s.is_active && s.id !== user.id);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -71,10 +101,13 @@ export function CreateTaskModal({
       }
     }
 
+    const effectiveLeadId = defaultLead?.id ?? (leadId.trim() || undefined);
+
     const payload: CreateTaskPayload = {
       title: title.trim(),
       project_id: project?.id,
-      assignee_label: assigneeLabel.trim() || undefined,
+      lead_id: !isTeam ? effectiveLeadId : undefined,
+      assignee_id: assigneeId || undefined,
       due_at: dueAt,
     };
     if (isTeam) {
@@ -101,9 +134,11 @@ export function CreateTaskModal({
       onClose={handleClose}
       title="Новая задача"
       subtitle={
-        isTeam
-          ? "Внутренняя задача TopMD: её видит только команда, операторы клиник — нет."
-          : "Задача появится в чек-листе вашей клиники."
+        defaultLead
+          ? `Задача будет привязана к заявке ${defaultLead.code}`
+          : isTeam
+            ? "Внутренняя задача TopMD: её видит только команда, операторы клиник — нет."
+            : "Задача появится в чек-листе вашей клиники."
       }
     >
       <form onSubmit={handleSubmit} className="space-y-3.5">
@@ -114,6 +149,21 @@ export function CreateTaskModal({
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{error}</span>
+          </div>
+        )}
+
+        {defaultLead && (
+          <div
+            data-testid="create-task-linked-lead"
+            className="flex items-center gap-2 rounded-xl border border-primary/20 bg-primary-subtle px-3 py-2 text-xs text-primary-strong"
+          >
+            <Link2 className="h-3.5 w-3.5 shrink-0" />
+            <span className="font-mono font-semibold tabular-nums">
+              {defaultLead.code}
+            </span>
+            {defaultLead.need && (
+              <span className="truncate text-body">— {defaultLead.need}</span>
+            )}
           </div>
         )}
 
@@ -149,18 +199,46 @@ export function CreateTaskModal({
           </select>
         </div>
 
+        {!isTeam && !defaultLead && leads.length > 0 && (
+          <div className="space-y-1">
+            <label htmlFor="create-task-lead" className="block text-xs font-medium text-body">
+              Заявка
+            </label>
+            <select
+              id="create-task-lead"
+              value={leadId}
+              onChange={(e) => setLeadId(e.target.value)}
+              className={SELECT_CLASS}
+            >
+              <option value="">— без привязки к заявке —</option>
+              {leads.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.code} · {l.contact.display_name}
+                  {l.need ? ` — ${l.need}` : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1">
             <label htmlFor="create-task-assignee" className="block text-xs font-medium text-body">
-              Ответственный
+              Исполнитель
             </label>
-            <Input
+            <select
               id="create-task-assignee"
-              value={assigneeLabel}
-              onChange={(e) => setAssigneeLabel(e.target.value)}
-              placeholder={user.full_name}
-              maxLength={120}
-            />
+              value={assigneeId}
+              onChange={(e) => setAssigneeId(e.target.value)}
+              className={SELECT_CLASS}
+            >
+              <option value="">{user.full_name} (я)</option>
+              {activeColleagues.map((member) => (
+                <option key={member.id} value={member.id}>
+                  {member.full_name}
+                </option>
+              ))}
+            </select>
           </div>
           <div className="space-y-1">
             <label htmlFor="create-task-due" className="block text-xs font-medium text-body">

@@ -56,3 +56,41 @@ export function almatyLocalInputToRFC3339(value: string): string | undefined {
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed)) return undefined;
   return `${trimmed}:00${ALMATY_OFFSET}`;
 }
+
+/** RFC 3339 -> `YYYY-MM-DDTHH:mm` (в часовом поясе Asia/Almaty) для `<input type="datetime-local">`. */
+export function rfc3339ToAlmatyLocalInput(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const p = almatyParts(date);
+  if (!p.year || !p.month || !p.day || !p.hour || !p.minute) return "";
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+}
+
+/** Может ли пользователь удалить конкретную задачу (clinic_admin, topmd_team или оператор для своей задачи). */
+export function canUserDeleteTask(
+  user: { id: string; role: string },
+  task: Pick<TaskDTO, "assignee_id">,
+): boolean {
+  if (user.role === "clinic_admin" || user.role === "topmd_team") {
+    return true;
+  }
+  if (user.role === "clinic_operator") {
+    return Boolean(task.assignee_id) && task.assignee_id === user.id;
+  }
+  return false;
+}
+
+/** Принадлежит ли задача текущему пользователю (фильтр «Мои»). */
+export function isMyTask(
+  user: { id: string; full_name: string },
+  task: Pick<TaskDTO, "assignee_id" | "assignee_label">,
+): boolean {
+  if (task.assignee_id) {
+    return task.assignee_id === user.id;
+  }
+  return (
+    Boolean(task.assignee_label) &&
+    task.assignee_label.trim() === user.full_name.trim()
+  );
+}

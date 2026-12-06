@@ -425,7 +425,9 @@ func TestTasksAPI_ScopeIsolationRBACAndMutations(t *testing.T) {
 			{"support cannot create tasks", support, http.MethodPost, "/api/tasks", `{"title":"Задача"}`, http.StatusForbidden},
 			{"support cannot toggle tasks", support, http.MethodPost, "/api/tasks/" + taskRakhatClinic + "/toggle", "", http.StatusForbidden},
 			{"support cannot delete tasks", support, http.MethodDelete, "/api/tasks/" + taskRakhatClinic, "", http.StatusForbidden},
-			{"clinic operator cannot delete own clinic task", rakhatOp, http.MethodDelete, "/api/tasks/" + taskRakhatClinic, "", http.StatusForbidden},
+			{"clinic operator cannot delete unassigned clinic task", rakhatOp, http.MethodDelete, "/api/tasks/" + taskRakhatClinic, "", http.StatusForbidden},
+			{"clinic operator cannot delete ndda clinic task", rakhatOp, http.MethodDelete, "/api/tasks/" + taskNDDAClinic, "", http.StatusNotFound},
+			{"clinic operator cannot delete internal task", rakhatOp, http.MethodDelete, "/api/tasks/" + taskRakhatInternal, "", http.StatusNotFound},
 			{"clinic admin cannot delete ndda clinic task", rakhatAdmin, http.MethodDelete, "/api/tasks/" + taskNDDAClinic, "", http.StatusNotFound},
 			{"clinic admin cannot delete ndda clinic task with query org", rakhatAdmin, http.MethodDelete, "/api/tasks/" + taskNDDAClinic + "?organization_id=ndda", "", http.StatusNotFound},
 			{"clinic admin cannot delete own-org internal task", rakhatAdmin, http.MethodDelete, "/api/tasks/" + taskRakhatInternal, "", http.StatusNotFound},
@@ -559,6 +561,33 @@ func TestTasksAPI_ScopeIsolationRBACAndMutations(t *testing.T) {
 		ndda := decodeBody[struct{ Items []service.TaskDTO }](t, doModulesRequest(t, router, nddaOp, http.MethodGet, "/api/tasks", ""))
 		if slices.ContainsFunc(ndda.Items, func(it service.TaskDTO) bool { return it.ID == task.ID }) {
 			t.Fatalf("ndda operator must not see an internal task")
+		}
+	})
+
+	t.Run("clinic operator can delete own assigned task but not colleague's task", func(t *testing.T) {
+		createRec := doModulesRequest(t, router, rakhatOp, http.MethodPost, "/api/tasks", `{"title":"Ошибочная задача оператора"}`)
+		if createRec.Code != http.StatusCreated {
+			t.Fatalf("create own task status = %d; body=%s", createRec.Code, createRec.Body.String())
+		}
+		ownTask := decodeBody[service.TaskDTO](t, createRec)
+
+		delRec := doModulesRequest(t, router, rakhatOp, http.MethodDelete, "/api/tasks/"+ownTask.ID, "")
+		if delRec.Code != http.StatusNoContent {
+			t.Fatalf("operator delete own task status = %d, want 204; body=%s", delRec.Code, delRec.Body.String())
+		}
+		if got := doModulesRequest(t, router, rakhatOp, http.MethodGet, "/api/tasks/"+ownTask.ID, ""); got.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 after operator deletes own task, got %d", got.Code)
+		}
+
+		adminTaskRec := doModulesRequest(t, router, rakhatAdmin, http.MethodPost, "/api/tasks", `{"title":"Задача администратора"}`)
+		if adminTaskRec.Code != http.StatusCreated {
+			t.Fatalf("create admin task status = %d", adminTaskRec.Code)
+		}
+		adminTask := decodeBody[service.TaskDTO](t, adminTaskRec)
+
+		forbidRec := doModulesRequest(t, router, rakhatOp, http.MethodDelete, "/api/tasks/"+adminTask.ID, "")
+		if forbidRec.Code != http.StatusForbidden {
+			t.Fatalf("operator deleting colleague task expected 403, got %d", forbidRec.Code)
 		}
 	})
 

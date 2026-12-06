@@ -3,10 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TasksPage } from "./TasksPage";
 import {
   almatyLocalInputToRFC3339,
+  canUserDeleteTask,
   countOverdueTasks,
   formatDueLabel,
+  isMyTask,
+  rfc3339ToAlmatyLocalInput,
 } from "./taskUtils";
-import type { ProjectDTO, TaskDTO, UserProfile } from "@/types/crm";
+import type { ProjectDTO, StaffUserDTO, TaskDTO, UserProfile } from "@/types/crm";
 
 const OPERATOR: UserProfile = {
   id: "00000000-0000-4000-8000-000000000101",
@@ -92,6 +95,14 @@ describe("taskUtils", () => {
     expect(formatDueLabel(null, now)).toBe("Без срока");
     expect(almatyLocalInputToRFC3339("2026-12-07T09:00")).toBe("2026-12-07T09:00:00+05:00");
     expect(almatyLocalInputToRFC3339("завтра")).toBeUndefined();
+    expect(rfc3339ToAlmatyLocalInput("2026-12-07T04:00:00Z")).toBe("2026-12-07T09:00");
+    expect(rfc3339ToAlmatyLocalInput(null)).toBe("");
+    expect(canUserDeleteTask(OPERATOR, { assignee_id: OPERATOR.id })).toBe(true);
+    expect(canUserDeleteTask(OPERATOR, { assignee_id: "other-id" })).toBe(false);
+    expect(canUserDeleteTask(OPERATOR, {})).toBe(false);
+    expect(canUserDeleteTask(TEAM, {})).toBe(true);
+    expect(isMyTask(OPERATOR, { assignee_id: OPERATOR.id, assignee_label: "" })).toBe(true);
+    expect(isMyTask(OPERATOR, { assignee_id: "other-id", assignee_label: OPERATOR.full_name })).toBe(false);
   });
 });
 
@@ -367,6 +378,150 @@ describe("TasksPage", () => {
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/tasks/i-del",
       expect.objectContaining({ method: "DELETE" }),
+    );
+  });
+
+  it("opens task card on click, edits deadline/assignee from staff, filters «Мои», deletes own task, and opens linked lead", async () => {
+    window.history.replaceState(null, "", "/tasks");
+    const COLLEAGUE: StaffUserDTO = {
+      id: "00000000-0000-4000-8000-000000000109",
+      organization_id: "rakhat",
+      email: "madina@rakhat.kz",
+      full_name: "Оператор 2 (Мадина)",
+      role: "clinic_operator",
+      is_active: true,
+      must_change_password: false,
+      created_at: "2026-12-05T10:00:00Z",
+    };
+    const SELF_STAFF: StaffUserDTO = {
+      id: OPERATOR.id,
+      organization_id: "rakhat",
+      email: OPERATOR.email,
+      full_name: OPERATOR.full_name,
+      role: "clinic_operator",
+      is_active: true,
+      must_change_password: false,
+      created_at: "2026-12-05T10:00:00Z",
+    };
+
+    let tasks: TaskDTO[] = [
+      makeTask({
+        id: "t-own",
+        title: "Моя задача по L-1041",
+        assignee_id: OPERATOR.id,
+        assignee_label: OPERATOR.full_name,
+        lead_id: "lead-1041",
+        lead_code: "L-1041",
+        due_at: "2026-12-07T04:00:00Z",
+      }),
+      makeTask({
+        id: "t-colleague",
+        title: "Чужая задача коллеги",
+        assignee_id: COLLEAGUE.id,
+        assignee_label: COLLEAGUE.full_name,
+      }),
+    ];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url === "/api/tasks" && method === "GET") {
+        return jsonResponse({ items: tasks });
+      }
+      if (url === "/api/projects") {
+        return jsonResponse({ items: [PROJECT] });
+      }
+      if (url === "/api/users") {
+        return jsonResponse({ items: [SELF_STAFF, COLLEAGUE] });
+      }
+      if (url === "/api/leads") {
+        return jsonResponse({ items: [] });
+      }
+      if (url === "/api/tasks/t-own" && method === "GET") {
+        return jsonResponse(tasks.find((t) => t.id === "t-own"));
+      }
+      if (url === "/api/tasks/t-own" && method === "PATCH") {
+        const patch = JSON.parse(String(init?.body ?? "{}")) as {
+          title?: string;
+          due_at?: string | null;
+          assignee_id?: string;
+        };
+        const updated: TaskDTO = {
+          ...tasks[0],
+          title: patch.title ?? tasks[0].title,
+          due_at: patch.due_at === null ? undefined : (patch.due_at ?? tasks[0].due_at),
+          assignee_id: patch.assignee_id ?? tasks[0].assignee_id,
+          assignee_label:
+            patch.assignee_id === COLLEAGUE.id
+              ? COLLEAGUE.full_name
+              : tasks[0].assignee_label,
+        };
+        tasks = tasks.map((t) => (t.id === updated.id ? updated : t));
+        return jsonResponse(updated);
+      }
+      if (url === "/api/tasks/t-own" && method === "DELETE") {
+        tasks = tasks.filter((t) => t.id !== "t-own");
+        return { ok: true, status: 204, json: async () => null, text: async () => "" } as Response;
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<TasksPage user={OPERATOR} />);
+    await screen.findByText("Моя задача по L-1041");
+    expect(screen.getByText("Чужая задача коллеги")).toBeInTheDocument();
+
+    // Operator sees delete button ONLY for own task, not colleague's task.
+    expect(
+      screen.getByRole("button", { name: "Удалить задачу «Моя задача по L-1041»" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Удалить задачу «Чужая задача коллеги»" }),
+    ).not.toBeInTheDocument();
+
+    // Filter «Мои» hides colleague's task.
+    fireEvent.click(screen.getByTestId("tasks-filter-mine"));
+    expect(screen.getByText("Моя задача по L-1041")).toBeInTheDocument();
+    expect(screen.queryByText("Чужая задача коллеги")).not.toBeInTheDocument();
+
+    // Click task row to open edit card and update title + deadline.
+    fireEvent.click(screen.getByText("Моя задача по L-1041"));
+    const card = await screen.findByRole("dialog", { name: "Карточка задачи" });
+    fireEvent.change(within(card).getByLabelText("Задача *"), {
+      target: { value: "Обновлённая задача по L-1041" },
+    });
+    fireEvent.change(within(card).getByLabelText("Срок (Алматы)"), {
+      target: { value: "2026-12-08T14:30" },
+    });
+    fireEvent.click(within(card).getByRole("button", { name: "Сохранить" }));
+
+    expect(
+      await screen.findByText("Обновлённая задача по L-1041"),
+    ).toBeInTheDocument();
+    const patchCall = fetchMock.mock.calls.find(
+      ([u, init]) => u === "/api/tasks/t-own" && init?.method === "PATCH",
+    );
+    expect(JSON.parse(String(patchCall?.[1]?.body))).toMatchObject({
+      title: "Обновлённая задача по L-1041",
+      due_at: "2026-12-08T14:30:00+05:00",
+    });
+
+    // Clicking lead code L-1041 navigates to /leads/L-1041.
+    fireEvent.click(screen.getByTestId("task-lead-link-L-1041"));
+    expect(window.location.pathname).toBe("/leads/L-1041");
+
+    // Operator deletes own task with confirmation.
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Удалить задачу «Обновлённая задача по L-1041»",
+      }),
+    );
+    const confirm = await screen.findByRole("dialog", { name: "Удалить задачу?" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Удалить" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByText("Обновлённая задача по L-1041"),
+      ).not.toBeInTheDocument(),
     );
   });
 });

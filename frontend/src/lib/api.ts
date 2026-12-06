@@ -416,6 +416,10 @@ export async function listTasks(): Promise<TaskDTO[]> {
   return data.items ?? [];
 }
 
+export async function getTask(id: string): Promise<TaskDTO> {
+  return requestJSON<TaskDTO>(`/api/tasks/${encodeURIComponent(id)}`);
+}
+
 export async function createTask(payload: CreateTaskPayload): Promise<TaskDTO> {
   return requestJSON<TaskDTO>("/api/tasks", {
     method: "POST",

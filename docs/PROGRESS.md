@@ -2,6 +2,21 @@
 
 > После завершения каждого тикета дописывайте короткую запись сверху: дата, тикет, что сделано и какие файлы затронуты (см. `AGENTS.md`).
 
+## 2026-12-06 — CRM-20 (TOP-24): Задачи — карточка и редактирование, исполнитель из сотрудников, удаление своей задачи оператором и связь с заявкой
+- **Backend (`backend/internal/service/tasks.go`, `backend/internal/http/router.go`, `backend/internal/http/modules_test.go`):**
+  - Разрешено удаление **своей** задачи (`assignee_id = currentUser`) для роли `clinic_operator` в `DELETE /api/tasks/{id}` (`204 No Content`); попытка удалить задачу коллеги или неназначенную задачу → `403 Forbidden`, чужую клинику или `scope = 'internal'` → `404 Not Found`. Схема БД не менялась.
+- **Frontend — задачи и карточка редактирования (`frontend/src/components/tasks/{TasksPage,CreateTaskModal,TaskDetailModal,taskUtils}.tsx`, `frontend/src/lib/api.ts`):**
+  - Добавлена карточка задачи `TaskDetailModal` (открывается кликом по задаче или по прямому URL `/tasks/:id`, подтягивает актуальные данные через `GET /api/tasks/{id}`): редактирование текста, срока в `Asia/Almaty` (включая «Снять срок»), исполнителя из списка сотрудников, проекта и статуса (`PATCH /api/tasks/{id}`), удаление своей задачи и переход в связанную заявку.
+  - В `CreateTaskModal` и `TaskDetailModal` свободный ввод исполнителя заменён на выпадающий список активных сотрудников своей организации (`GET /api/users` из CRM-18); в `CreateTaskModal` добавлена привязка к заявке (`lead_id`).
+  - В `TasksPage` добавлен фильтр **«Мои»** (`onlyMine` с счётчиком), кнопка удаления показывается оператору только для своих задач (`canUserDeleteTask`), а бейдж кода заявки (`L-1041`) стал кликабельной ссылкой на `/leads/L-1041`.
+- **Frontend — создание задачи из карточки заявки (`frontend/src/components/leads/LeadDrawer.tsx`):**
+  - В блок быстрых действий `LeadDrawer` добавлена кнопка **«Задача»**, открывающая `CreateTaskModal` с предпривязанной заявкой (`defaultLead`) и ленивой подгрузкой сотрудников/проектов.
+- **Тесты и документация:**
+  - `backend/internal/http/modules_test.go` — добавлены позитивный и негативные тесты удаления своей/чужой/иностранной/внутренней задачи оператором.
+  - `frontend/src/components/tasks/TasksPage.test.tsx`, `frontend/src/components/leads/LeadsPage.test.tsx` — тесты карточки редактирования, фильтра «Мои», удаления своей задачи оператором, перехода по коду заявки `/leads/L-1041` и создания задачи из `LeadDrawer`.
+  - Обновлены `docs/CONTRACTS.md` (разделы 2 и 2.6) и `docs/PROGRESS.md`.
+  - `make check` + `cd frontend && npm run build` — `0` ошибок, `0` вбитых hex-цветов.
+
 ## 2026-12-06 — CRM-18 (TOP-22): Администрирование клиники — сотрудники, пароли (A+B) и мгновенная инвалидация сессий
 - **БД и `sqlc` (`backend/migrations/20261206120000_user_management_and_tokens.sql`, `backend/internal/db/queries/users.sql` → `sqlc/`, `docs/DB_SCHEMA.sql`):**
   - В таблицу `users` добавлены колонки `token_version` (`DEFAULT 1`), `must_change_password` (`DEFAULT false`), `password_updated_at`.

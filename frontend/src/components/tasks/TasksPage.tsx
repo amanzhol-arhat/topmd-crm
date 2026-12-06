@@ -1,18 +1,44 @@
-import { AlertCircle, Check, Loader2, Lock, Plus, Trash2 } from "lucide-react";
+import {
+  AlertCircle,
+  Check,
+  ExternalLink,
+  Loader2,
+  Lock,
+  Plus,
+  Trash2,
+  UserCheck,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import {
   ApiError,
   deleteTask,
+  getTask,
+  listLeads,
   listProjects,
+  listStaffUsers,
   listTasks,
   toggleTask,
 } from "@/lib/api";
+import { buildPath, useAppRouter } from "@/lib/router";
 import { cn } from "@/lib/utils";
-import type { ProjectDTO, TaskDTO, UserProfile } from "@/types/crm";
+import type {
+  LeadDTO,
+  ProjectDTO,
+  StaffUserDTO,
+  TaskDTO,
+  UserProfile,
+} from "@/types/crm";
 import { CreateTaskModal } from "./CreateTaskModal";
-import { countOverdueTasks, formatDueLabel, isTaskOverdue } from "./taskUtils";
+import { TaskDetailModal } from "./TaskDetailModal";
+import {
+  canUserDeleteTask,
+  countOverdueTasks,
+  formatDueLabel,
+  isMyTask,
+  isTaskOverdue,
+} from "./taskUtils";
 
 type StatusFilter = "open" | "all" | "done";
 
@@ -43,17 +69,22 @@ export function TasksPage({
   onOverdueSync,
   onInteract,
 }: TasksPageProps) {
+  const { section, params, navigate } = useAppRouter();
   const isTeam = user.role === "topmd_team";
   const canAccess = user.role !== "topmd_support";
-  const canDelete = user.role === "clinic_admin" || user.role === "topmd_team";
+  const routeTaskId = section === "tasks" ? (params[0] ?? null) : null;
 
   const [tasks, setTasks] = useState<TaskDTO[]>([]);
   const [projects, setProjects] = useState<ProjectDTO[]>([]);
+  const [staff, setStaff] = useState<StaffUserDTO[]>([]);
+  const [leads, setLeads] = useState<LeadDTO[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [pendingIds, setPendingIds] = useState<Set<string>>(new Set());
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("open");
+  const [onlyMine, setOnlyMine] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [selectedTask, setSelectedTask] = useState<TaskDTO | null>(null);
   const [deletingTask, setDeletingTask] = useState<TaskDTO | null>(null);
   const [deleteSubmitting, setDeleteSubmitting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -62,24 +93,51 @@ export function TasksPage({
   const load = useCallback(async () => {
     if (!canAccess) return;
     try {
-      const [taskItems, projectItems] = await Promise.all([
+      const [taskItems, projectItems, staffItems, leadsRes] = await Promise.all([
         listTasks(),
         listProjects().catch(() => [] as ProjectDTO[]),
+        listStaffUsers().catch(() => [] as StaffUserDTO[]),
+        !isTeam ? listLeads().catch(() => null) : Promise.resolve(null),
       ]);
       setTasks(taskItems);
       setProjects(projectItems);
+      setStaff(staffItems);
+      setLeads(leadsRes?.items ?? []);
       setError(null);
       setNowMs(Date.now());
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Не удалось загрузить задачи");
+      setError(
+        err instanceof ApiError ? err.message : "Не удалось загрузить задачи",
+      );
     } finally {
       setLoading(false);
     }
-  }, [canAccess]);
+  }, [canAccess, isTeam]);
 
   useEffect(() => {
     void load();
   }, [load, realtimeTick]);
+
+  // Open task card if URL points to /tasks/:id.
+  useEffect(() => {
+    if (!canAccess || !routeTaskId) return;
+    const found = tasks.find((t) => t.id === routeTaskId);
+    if (found) {
+      setSelectedTask(found);
+      return;
+    }
+    let active = true;
+    getTask(routeTaskId)
+      .then((item) => {
+        if (active) setSelectedTask(item);
+      })
+      .catch(() => {
+        // Leave modal closed if task does not exist or is inaccessible.
+      });
+    return () => {
+      active = false;
+    };
+  }, [canAccess, routeTaskId, tasks]);
 
   // Пересчитываем просрочку раз в минуту без перезагрузки.
   useEffect(() => {
@@ -87,8 +145,18 @@ export function TasksPage({
     return () => window.clearInterval(id);
   }, []);
 
-  const overdueCount = useMemo(() => countOverdueTasks(tasks, nowMs), [tasks, nowMs]);
-  const openCount = useMemo(() => tasks.filter((t) => !t.is_done).length, [tasks]);
+  const overdueCount = useMemo(
+    () => countOverdueTasks(tasks, nowMs),
+    [tasks, nowMs],
+  );
+  const openCount = useMemo(
+    () => tasks.filter((t) => !t.is_done).length,
+    [tasks],
+  );
+  const myOpenCount = useMemo(
+    () => tasks.filter((t) => !t.is_done && isMyTask(user, t)).length,
+    [tasks, user],
+  );
 
   useEffect(() => {
     if (!loading && !error) {
@@ -101,13 +169,15 @@ export function TasksPage({
     return tasks.filter((t) => {
       if (statusFilter === "open" && t.is_done) return false;
       if (statusFilter === "done" && !t.is_done) return false;
+      if (onlyMine && !isMyTask(user, t)) return false;
       if (q) {
-        const haystack = `${t.title} ${t.project_name ?? ""} ${t.lead_code ?? ""} ${t.assignee_label}`.toLowerCase();
+        const haystack =
+          `${t.title} ${t.project_name ?? ""} ${t.lead_code ?? ""} ${t.assignee_label}`.toLowerCase();
         if (!haystack.includes(q)) return false;
       }
       return true;
     });
-  }, [tasks, statusFilter, searchQuery]);
+  }, [tasks, statusFilter, onlyMine, user, searchQuery]);
 
   const orgNames = useMemo(() => {
     const map = new Map<string, string>();
@@ -115,18 +185,50 @@ export function TasksPage({
     return map;
   }, [projects]);
 
+  const handleOpenTaskCard = (task: TaskDTO) => {
+    onInteract?.();
+    setSelectedTask(task);
+    // Refresh latest state from GET /api/tasks/{id} in the background.
+    getTask(task.id)
+      .then((fresh) => {
+        setTasks((prev) => prev.map((t) => (t.id === fresh.id ? fresh : t)));
+        setSelectedTask((cur) => (cur?.id === fresh.id ? fresh : cur));
+      })
+      .catch(() => {
+        // Keep cached task open if background refresh fails.
+      });
+  };
+
+  const handleCloseTaskCard = () => {
+    setSelectedTask(null);
+    if (routeTaskId) {
+      navigate("/tasks", { replace: true });
+    }
+  };
+
+  const handleOpenLead = (leadCode: string) => {
+    setSelectedTask(null);
+    navigate(buildPath(["leads", leadCode]));
+  };
+
   const handleToggle = async (task: TaskDTO) => {
     if (pendingIds.has(task.id)) return;
     setPendingIds((prev) => new Set(prev).add(task.id));
     // Оптимистично переключаем чекбокс, откатываем при ошибке.
-    setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, is_done: !t.is_done } : t)));
+    setTasks((prev) =>
+      prev.map((t) => (t.id === task.id ? { ...t, is_done: !t.is_done } : t)),
+    );
     try {
       const updated = await toggleTask(task.id);
-      setTasks((prev) => prev.map((t) => (t.id === updated.id ? { ...t, ...updated } : t)));
+      setTasks((prev) =>
+        prev.map((t) => (t.id === updated.id ? { ...t, ...updated } : t)),
+      );
       setError(null);
     } catch (err) {
       setTasks((prev) => prev.map((t) => (t.id === task.id ? task : t)));
-      setError(err instanceof ApiError ? err.message : "Не удалось обновить задачу");
+      setError(
+        err instanceof ApiError ? err.message : "Не удалось обновить задачу",
+      );
     } finally {
       setPendingIds((prev) => {
         const next = new Set(prev);
@@ -140,6 +242,15 @@ export function TasksPage({
     setCreateOpen(false);
     setTasks((prev) => [task, ...prev]);
     setNowMs(Date.now());
+  };
+
+  const handleUpdated = (updated: TaskDTO) => {
+    setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    setSelectedTask(null);
+    setNowMs(Date.now());
+    if (routeTaskId) {
+      navigate("/tasks", { replace: true });
+    }
   };
 
   const openDeleteDialog = (task: TaskDTO) => {
@@ -160,6 +271,12 @@ export function TasksPage({
     try {
       await deleteTask(deletingTask.id);
       setTasks((prev) => prev.filter((t) => t.id !== deletingTask.id));
+      if (selectedTask?.id === deletingTask.id) {
+        setSelectedTask(null);
+        if (routeTaskId) {
+          navigate("/tasks", { replace: true });
+        }
+      }
       setDeletingTask(null);
       setError(null);
     } catch (err) {
@@ -179,7 +296,8 @@ export function TasksPage({
           <div>
             <div className="font-semibold text-ink">Раздел недоступен</div>
             <p className="mt-1 text-muted">
-              Задачи клиник и внутренние задачи TopMD не показываются роли «Поддержка TopMD».
+              Задачи клиник и внутренние задачи TopMD не показываются роли
+              «Поддержка TopMD».
             </p>
           </div>
         </div>
@@ -194,7 +312,8 @@ export function TasksPage({
           <div>
             <h1 className="text-lg font-semibold text-ink">Задачи</h1>
             <p className="text-xs text-muted">
-              Открыто: <b className="font-mono text-ink tabular-nums">{openCount}</b>
+              Открыто:{" "}
+              <b className="font-mono text-ink tabular-nums">{openCount}</b>
               {" · "}
               просрочено:{" "}
               <b
@@ -228,6 +347,27 @@ export function TasksPage({
               {f.label}
             </button>
           ))}
+
+          <span aria-hidden="true" className="mx-1 h-4 w-px bg-divider" />
+
+          <button
+            type="button"
+            data-testid="tasks-filter-mine"
+            aria-pressed={onlyMine}
+            onClick={() => setOnlyMine((prev) => !prev)}
+            className={cn(
+              "inline-flex items-center gap-1.5",
+              chipClass(onlyMine),
+            )}
+          >
+            <UserCheck className="h-3.5 w-3.5" />
+            Мои
+            {myOpenCount > 0 && (
+              <span className="font-mono text-[11px] tabular-nums">
+                ({myOpenCount})
+              </span>
+            )}
+          </button>
         </div>
 
         {error && (
@@ -248,18 +388,23 @@ export function TasksPage({
             </div>
           ) : visibleTasks.length === 0 ? (
             <div className="p-8 text-center text-sm text-muted">
-              {statusFilter === "open" ? "Открытых задач нет 🎉" : "Задач не найдено"}
+              {onlyMine
+                ? "На вас пока нет задач по выбранному фильтру"
+                : statusFilter === "open"
+                  ? "Открытых задач нет 🎉"
+                  : "Задач не найдено"}
             </div>
           ) : (
             <ul aria-label="Список задач" className="divide-y divide-divider">
               {visibleTasks.map((task) => {
                 const overdue = isTaskOverdue(task, nowMs);
                 const pending = pendingIds.has(task.id);
+                const canDeleteRow = canUserDeleteTask(user, task);
                 return (
                   <li
                     key={task.id}
                     data-testid="task-row"
-                    className="flex items-start gap-3 px-4 py-3"
+                    className="flex items-start gap-3 px-4 py-3 transition-colors hover:bg-page/60"
                   >
                     <button
                       type="button"
@@ -282,14 +427,18 @@ export function TasksPage({
                     </button>
 
                     <div className="min-w-0 flex-1">
-                      <div
+                      <button
+                        type="button"
+                        onClick={() => handleOpenTaskCard(task)}
                         className={cn(
-                          "text-sm",
-                          task.is_done ? "text-stage-nocall line-through" : "text-ink",
+                          "block w-full text-left text-sm transition-colors hover:text-primary cursor-pointer",
+                          task.is_done
+                            ? "text-stage-nocall line-through"
+                            : "text-ink",
                         )}
                       >
                         {task.title}
-                      </div>
+                      </button>
                       {(isTeam || task.project_name || task.lead_code) && (
                         <div className="mt-1 flex flex-wrap items-center gap-1.5">
                           {isTeam && (
@@ -303,7 +452,8 @@ export function TasksPage({
                             >
                               {task.scope === "internal"
                                 ? `Внутренняя · ${orgNames.get(task.organization_id) ?? task.organization_id}`
-                                : (orgNames.get(task.organization_id) ?? task.organization_id)}
+                                : (orgNames.get(task.organization_id) ??
+                                  task.organization_id)}
                             </span>
                           )}
                           {task.project_name && (
@@ -312,33 +462,44 @@ export function TasksPage({
                             </span>
                           )}
                           {task.lead_code && (
-                            <span className="rounded-full bg-primary-subtle px-2.5 py-0.5 font-mono text-xs font-medium text-primary-strong tabular-nums">
+                            <button
+                              type="button"
+                              data-testid={`task-lead-link-${task.lead_code}`}
+                              onClick={() => handleOpenLead(task.lead_code!)}
+                              title={`Открыть заявку ${task.lead_code}`}
+                              className="inline-flex items-center gap-1 rounded-full bg-primary-subtle px-2.5 py-0.5 font-mono text-xs font-medium text-primary-strong transition-colors hover:bg-primary-soft hover:underline cursor-pointer tabular-nums"
+                            >
                               {task.lead_code}
-                            </span>
+                              <ExternalLink className="h-2.5 w-2.5" />
+                            </button>
                           )}
                         </div>
                       )}
                     </div>
 
-                    <span
-                      className="hidden w-44 shrink-0 truncate pt-0.5 text-xs text-muted md:block"
+                    <button
+                      type="button"
+                      onClick={() => handleOpenTaskCard(task)}
+                      className="hidden w-44 shrink-0 truncate pt-0.5 text-left text-xs text-muted hover:text-ink cursor-pointer md:block"
                       title={task.assignee_label}
                     >
                       {task.assignee_label || "—"}
-                    </span>
+                    </button>
 
-                    <span
+                    <button
+                      type="button"
                       data-testid="task-due"
+                      onClick={() => handleOpenTaskCard(task)}
                       className={cn(
-                        "w-28 shrink-0 pt-0.5 text-right font-mono text-xs font-semibold tabular-nums",
+                        "w-28 shrink-0 pt-0.5 text-right font-mono text-xs font-semibold cursor-pointer tabular-nums",
                         overdue ? "text-danger-strong" : "text-muted",
                       )}
                     >
                       {overdue && <span className="sr-only">Просрочено: </span>}
                       {formatDueLabel(task.due_at, nowMs)}
-                    </span>
+                    </button>
 
-                    {canDelete && (
+                    {canDeleteRow && (
                       <button
                         type="button"
                         disabled={pending}
@@ -362,52 +523,63 @@ export function TasksPage({
         open={createOpen}
         user={user}
         projects={projects}
+        staff={staff}
+        leads={leads}
         onClose={() => setCreateOpen(false)}
         onCreated={handleCreated}
       />
 
-      {canDelete && (
-        <Dialog
-          open={deletingTask !== null}
-          onClose={closeDeleteDialog}
-          title="Удалить задачу?"
-          subtitle="Действие нельзя отменить."
-        >
-          <div className="space-y-4">
-            {deleteError && (
-              <div
-                role="alert"
-                className="flex items-start gap-2 rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-strong"
-              >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{deleteError}</span>
-              </div>
-            )}
-            <p className="text-sm text-body">
-              Задача <b className="text-ink">«{deletingTask?.title}»</b> будет
-              удалена навсегда.
-            </p>
-            <div className="flex items-center justify-end gap-2 border-t border-divider pt-3">
-              <Button
-                type="button"
-                variant="outline"
-                disabled={deleteSubmitting}
-                onClick={closeDeleteDialog}
-              >
-                Отмена
-              </Button>
-              <Button
-                type="button"
-                variant="danger"
-                disabled={deleteSubmitting}
-                onClick={() => void handleConfirmDelete()}
-              >
-                {deleteSubmitting ? "Удаляем..." : "Удалить"}
-              </Button>
+      <TaskDetailModal
+        task={selectedTask}
+        user={user}
+        projects={projects}
+        staff={staff}
+        onClose={handleCloseTaskCard}
+        onUpdated={handleUpdated}
+        onRequestDelete={(task) => openDeleteDialog(task)}
+        onOpenLead={handleOpenLead}
+      />
+
+      <Dialog
+        open={deletingTask !== null}
+        onClose={closeDeleteDialog}
+        title="Удалить задачу?"
+        subtitle="Действие нельзя отменить."
+      >
+        <div className="space-y-4">
+          {deleteError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-strong"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{deleteError}</span>
             </div>
+          )}
+          <p className="text-sm text-body">
+            Задача <b className="text-ink">«{deletingTask?.title}»</b> будет
+            удалена навсегда.
+          </p>
+          <div className="flex items-center justify-end gap-2 border-t border-divider pt-3">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={deleteSubmitting}
+              onClick={closeDeleteDialog}
+            >
+              Отмена
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              disabled={deleteSubmitting}
+              onClick={() => void handleConfirmDelete()}
+            >
+              {deleteSubmitting ? "Удаляем..." : "Удалить"}
+            </Button>
           </div>
-        </Dialog>
-      )}
+        </div>
+      </Dialog>
     </div>
   );
 }

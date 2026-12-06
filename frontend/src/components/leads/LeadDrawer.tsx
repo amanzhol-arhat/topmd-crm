@@ -8,6 +8,7 @@ import {
   CalendarX2,
   Check,
   CheckCircle2,
+  CheckSquare,
   Clock,
   Cpu,
   Eye,
@@ -23,6 +24,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { ConfirmLeaveDoneDialog } from "@/components/leads/ConfirmLeaveDoneDialog";
+import { CreateTaskModal } from "@/components/tasks/CreateTaskModal";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -34,6 +36,8 @@ import {
   fetch1CCatalog,
   fetch1CSlots,
   getLead,
+  listProjects,
+  listStaffUsers,
   markLeadDone,
   markLeadNoCall,
   rescheduleLeadBooking,
@@ -55,7 +59,9 @@ import {
   type ContactDTO,
   type LeadDetailDTO,
   type LeadStageId,
+  type ProjectDTO,
   type SlotsResponse,
+  type StaffUserDTO,
   type UserProfile,
 } from "@/types/crm";
 
@@ -164,6 +170,11 @@ export function LeadDrawer({
   const [manualDoneModalOpen, setManualDoneModalOpen] = useState(false);
   const [manualDoneNote, setManualDoneNote] = useState("");
 
+  // Quick-create task bound to this lead (CRM-20)
+  const [createTaskOpen, setCreateTaskOpen] = useState(false);
+  const [taskProjects, setTaskProjects] = useState<ProjectDTO[]>([]);
+  const [taskStaff, setTaskStaff] = useState<StaffUserDTO[]>([]);
+
   // PII Reveal state (topmd_support)
   const [revealOpen, setRevealOpen] = useState(false);
   const [revealReason, setRevealReason] = useState("");
@@ -175,6 +186,22 @@ export function LeadDrawer({
     user.role === "clinic_operator" || user.role === "clinic_admin";
   const canRevealPII = user.role === "topmd_support";
   const bookingOpen = bookingMode !== null;
+
+  useEffect(() => {
+    if (!createTaskOpen || !canEdit) return;
+    let active = true;
+    Promise.all([
+      listProjects().catch(() => [] as ProjectDTO[]),
+      listStaffUsers().catch(() => [] as StaffUserDTO[]),
+    ]).then(([projItems, staffItems]) => {
+      if (!active) return;
+      setTaskProjects(projItems);
+      setTaskStaff(staffItems);
+    });
+    return () => {
+      active = false;
+    };
+  }, [createTaskOpen, canEdit]);
 
   const loadLead = useCallback(async (id: string) => {
     setLoading(true);
@@ -883,6 +910,18 @@ export function LeadDrawer({
                       Записан вне 1С
                     </Button>
                   )}
+
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-testid="lead-create-task-btn"
+                    disabled={actionBusy !== null}
+                    onClick={() => setCreateTaskOpen(true)}
+                    className="w-full"
+                  >
+                    <CheckSquare className="h-3.5 w-3.5" />
+                    Задача
+                  </Button>
                 </section>
               )}
 
@@ -1624,6 +1663,28 @@ export function LeadDrawer({
           onCancel1CAndChangeStage={(reason) =>
             void handleLeaveDoneCancel1C(reason)
           }
+        />
+      )}
+
+      {/* Quick-create task linked to this lead (CRM-20) */}
+      {lead && canEdit && (
+        <CreateTaskModal
+          open={createTaskOpen}
+          user={user}
+          projects={taskProjects}
+          staff={taskStaff}
+          defaultLead={{
+            id: lead.id,
+            code: lead.code,
+            need: lead.need,
+          }}
+          onClose={() => setCreateTaskOpen(false)}
+          onCreated={(createdTask) => {
+            setCreateTaskOpen(false);
+            setNotice(
+              `Создана задача «${createdTask.title}» по заявке ${lead.code}`,
+            );
+          }}
         />
       )}
     </div>
