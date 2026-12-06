@@ -46,11 +46,20 @@ func (h *dialogHandler) List(w http.ResponseWriter, r *http.Request) {
 		status = r.URL.Query().Get("state")
 	}
 
+	page, err := parsePageQuery(r)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+
 	res, err := h.svc.ListDialogs(r.Context(), principal, service.ListDialogsFilter{
 		Channel:        r.URL.Query().Get("channel"),
 		Status:         status,
 		Query:          r.URL.Query().Get("q"),
 		RequestedOrgID: requestedOrgID,
+		Limit:          page.Limit,
+		HasLimit:       page.HasLimit,
+		Offset:         page.Offset,
 	})
 	if err != nil {
 		writeDialogError(w, err)
@@ -185,7 +194,7 @@ func (h *dialogHandler) Release(w http.ResponseWriter, r *http.Request) {
 func writeDialogError(w http.ResponseWriter, err error) {
 	if errors.Is(err, service.ErrDialogClosed) {
 		writeJSON(w, http.StatusConflict, integrationErrorResponse{
-			Error:        "диалог закрыт; перехватите диалог, чтобы отправить сообщение",
+			Error:        "Диалог закрыт. Нажмите «Открыть снова», чтобы продолжить переписку.",
 			Code:         "dialog_closed",
 			RetryAllowed: false,
 		})

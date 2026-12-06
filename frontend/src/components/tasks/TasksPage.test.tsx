@@ -188,7 +188,9 @@ describe("TasksPage", () => {
     render(<TasksPage user={OPERATOR} />);
     const checkbox = await screen.findByRole("checkbox");
     fireEvent.click(checkbox);
-    expect(await screen.findByRole("alert")).toHaveTextContent("not found");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Запись не найдена или недоступна",
+    );
     expect(screen.getByRole("checkbox")).toHaveAttribute("aria-checked", "false");
     expect(screen.getByTestId("tasks-overdue-count")).toHaveTextContent("1");
   });

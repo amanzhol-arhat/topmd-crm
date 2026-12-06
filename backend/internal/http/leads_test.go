@@ -322,9 +322,74 @@ func (s *fakeLeadStore) ListLeadsWithContactFiltered(_ context.Context, arg sqlc
 			ContactCreatedAt:   c.CreatedAt,
 		})
 	}
+	sortHTTPLeadFilteredRows(out, arg.SortOrder)
+	if arg.RowOffset > 0 {
+		if int(arg.RowOffset) >= len(out) {
+			return []sqlc.ListLeadsWithContactFilteredRow{}, nil
+		}
+		out = out[arg.RowOffset:]
+	}
+	if arg.RowLimit > 0 && int(arg.RowLimit) < len(out) {
+		out = out[:arg.RowLimit]
+	}
+	return out, nil
+}
+
+func sortHTTPLeadFilteredRows(out []sqlc.ListLeadsWithContactFilteredRow, sortOrder string) {
 	sort.Slice(out, func(i, j int) bool {
-		return out[i].CreatedAt.Time.After(out[j].CreatedAt.Time)
+		a, b := out[i], out[j]
+		switch sortOrder {
+		case "old":
+			if !a.CreatedAt.Time.Equal(b.CreatedAt.Time) {
+				return a.CreatedAt.Time.Before(b.CreatedAt.Time)
+			}
+		case "updated":
+			if !a.UpdatedAt.Time.Equal(b.UpdatedAt.Time) {
+				return a.UpdatedAt.Time.After(b.UpdatedAt.Time)
+			}
+		case "amount":
+			if a.AmountKzt != b.AmountKzt {
+				return a.AmountKzt > b.AmountKzt
+			}
+		case "callback":
+			if a.CallbackAt.Valid != b.CallbackAt.Valid {
+				return a.CallbackAt.Valid
+			}
+			if a.CallbackAt.Valid && b.CallbackAt.Valid && !a.CallbackAt.Time.Equal(b.CallbackAt.Time) {
+				return a.CallbackAt.Time.Before(b.CallbackAt.Time)
+			}
+		}
+		if !a.CreatedAt.Time.Equal(b.CreatedAt.Time) {
+			return a.CreatedAt.Time.After(b.CreatedAt.Time)
+		}
+		return service.FormatUUID(a.ID) > service.FormatUUID(b.ID)
 	})
+}
+
+func (s *fakeLeadStore) AggregateLeadsFiltered(ctx context.Context, arg sqlc.AggregateLeadsFilteredParams) ([]sqlc.AggregateLeadsFilteredRow, error) {
+	rows, err := s.ListLeadsWithContactFiltered(ctx, sqlc.ListLeadsWithContactFilteredParams{
+		OrganizationID: arg.OrganizationID,
+		Channel:        arg.Channel,
+		Status:         arg.Status,
+		AssigneeFilter: arg.AssigneeFilter,
+		Query:          arg.Query,
+		SearchPii:      arg.SearchPii,
+	})
+	if err != nil {
+		return nil, err
+	}
+	byStatus := make(map[string]sqlc.AggregateLeadsFilteredRow)
+	for _, r := range rows {
+		cur := byStatus[r.Status]
+		cur.Status = r.Status
+		cur.LeadCount++
+		cur.AmountKzt += int64(r.AmountKzt)
+		byStatus[r.Status] = cur
+	}
+	out := make([]sqlc.AggregateLeadsFilteredRow, 0, len(byStatus))
+	for _, v := range byStatus {
+		out = append(out, v)
+	}
 	return out, nil
 }
 

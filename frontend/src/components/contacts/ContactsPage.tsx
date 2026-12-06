@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ApiError, listContacts } from "@/lib/api";
 import { displayOrDash, formatDateTime } from "@/lib/format";
+import { getSupportOrganizations } from "@/lib/piiRevealCache";
 import { buildPath, useAppRouter } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type { ContactListItemDTO, UserProfile } from "@/types/crm";
@@ -130,16 +131,38 @@ export function ContactsPage({
               Instagram в строке поиска сверху.
             </p>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void fetchContacts()}
-            disabled={loading}
-            aria-label="Обновить контакты"
-          >
-            <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
-            Обновить
-          </Button>
+          <div className="flex items-center gap-2">
+            {isSupport && (
+              <select
+                aria-label="Клиника для просмотра"
+                value={supportOrg}
+                onChange={(e) =>
+                  navigate(
+                    buildPath(["contacts"], { org: e.target.value || null }),
+                    { replace: true },
+                  )
+                }
+                className="h-8 rounded-full border border-primary/20 bg-surface px-3 text-xs text-ink focus:border-primary focus:outline-none"
+              >
+                <option value="">Все доступные клиники</option>
+                {getSupportOrganizations(user).map((org) => (
+                  <option key={org.id} value={org.id}>
+                    {org.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void fetchContacts()}
+              disabled={loading}
+              aria-label="Обновить контакты"
+            >
+              <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
+              Обновить
+            </Button>
+          </div>
         </div>
 
         {isSupport && (

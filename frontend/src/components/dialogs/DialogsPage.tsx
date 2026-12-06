@@ -37,6 +37,7 @@ import {
   takeoverDialog,
 } from "@/lib/api";
 import { displayOrDash, formatDateTime, formatShortTime } from "@/lib/format";
+import { getSupportOrganizations } from "@/lib/piiRevealCache";
 import { cn } from "@/lib/utils";
 import {
   CHANNEL_FILTERS,
@@ -49,6 +50,7 @@ import {
   type DialogMessageDTO,
   type DialogStateFilter,
   type LeadStageId,
+  type PageMeta,
   type UserProfile,
 } from "@/types/crm";
 
@@ -70,6 +72,29 @@ const STATE_FILTERS: readonly { id: DialogStateFilter; label: string }[] = [
   { id: "closed", label: "Закрытые" },
 ] as const;
 
+const QUICK_REPLY_TEMPLATES: readonly { id: string; label: string; text: string }[] = [
+  {
+    id: "hello",
+    label: "Приветствие",
+    text: "Здравствуйте! Чем можем вам помочь?",
+  },
+  {
+    id: "slot",
+    label: "Время записи",
+    text: "Уточните, пожалуйста, удобную дату и время для записи к врачу.",
+  },
+  {
+    id: "branch",
+    label: "Уточнить филиал",
+    text: "Подскажите, пожалуйста, в какой филиал клиники вам удобнее подойти?",
+  },
+  {
+    id: "confirm",
+    label: "Ждём на приём",
+    text: "Спасибо за обращение! Ждём вас в клинике.",
+  },
+] as const;
+
 export function DialogsPage({
   user,
   searchQuery,
@@ -80,9 +105,12 @@ export function DialogsPage({
 }: DialogsPageProps) {
   const [channelFilter, setChannelFilter] = useState<ChannelFilter>("all");
   const [stateFilter, setStateFilter] = useState<DialogStateFilter>("all");
+  const [supportOrgFilter, setSupportOrgFilter] = useState("");
   const [dialogs, setDialogs] = useState<DialogDTO[]>([]);
   const [counts, setCounts] = useState<DialogCounts | null>(null);
+  const [page, setPage] = useState<PageMeta | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [selectedDialogId, setSelectedDialogId] = useState<string | null>(null);
@@ -110,62 +138,122 @@ export function DialogsPage({
   const listReqSeq = useRef(0);
   const msgReqSeq = useRef(0);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement>(null);
+  const loadedCountRef = useRef(0);
+  loadedCountRef.current = dialogs.length;
 
-  const fetchDialogsList = useCallback(async () => {
-    if (!canViewDialogs) {
-      setLoading(false);
-      return;
-    }
+  const fetchDialogsList = useCallback(
+    async (options?: { preserveLoadedCount?: boolean }) => {
+      if (!canViewDialogs) {
+        setLoading(false);
+        return;
+      }
 
-    const seq = ++listReqSeq.current;
-    setLoading(true);
+      const seq = ++listReqSeq.current;
+      setLoading(true);
+      setError(null);
+
+      const refreshLimit =
+        options?.preserveLoadedCount && loadedCountRef.current > 50
+          ? Math.min(loadedCountRef.current, 200)
+          : undefined;
+
+      try {
+        const data = await listDialogs({
+          channel: channelFilter,
+          status: stateFilter,
+          q: debouncedQuery,
+          organizationId: isSupport ? supportOrgFilter || undefined : undefined,
+          limit: refreshLimit,
+        });
+        if (seq !== listReqSeq.current) return;
+
+        const items = data.items ?? [];
+        setDialogs(items);
+        setCounts(data.counts);
+        setPage(data.page ?? null);
+
+        if (
+          channelFilter === "all" &&
+          stateFilter === "all" &&
+          !debouncedQuery.trim() &&
+          (!isSupport || !supportOrgFilter)
+        ) {
+          onBadgesSync(data.need_operator_count ?? data.counts?.need_operator ?? 0);
+        }
+
+        setSelectedDialogId((prev) => {
+          if (prev && items.some((d) => d.id === prev)) {
+            return prev;
+          }
+          return items[0]?.id ?? null;
+        });
+      } catch (err) {
+        if (seq !== listReqSeq.current) return;
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : "Не удалось загрузить список диалогов",
+        );
+      } finally {
+        if (seq === listReqSeq.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [
+      canViewDialogs,
+      channelFilter,
+      stateFilter,
+      debouncedQuery,
+      isSupport,
+      supportOrgFilter,
+      onBadgesSync,
+    ],
+  );
+
+  const handleLoadMore = async () => {
+    if (!canViewDialogs || loading || loadingMore || !page?.has_more) return;
+    const seq = listReqSeq.current;
+    setLoadingMore(true);
     setError(null);
-
     try {
       const data = await listDialogs({
         channel: channelFilter,
         status: stateFilter,
         q: debouncedQuery,
+        organizationId: isSupport ? supportOrgFilter || undefined : undefined,
+        limit: page.limit || 50,
+        offset: dialogs.length,
       });
       if (seq !== listReqSeq.current) return;
-
-      const items = data.items ?? [];
-      setDialogs(items);
-      setCounts(data.counts);
-
-      if (
-        channelFilter === "all" &&
-        stateFilter === "all" &&
-        !debouncedQuery.trim()
-      ) {
-        onBadgesSync(data.need_operator_count ?? data.counts?.need_operator ?? 0);
-      }
-
-      setSelectedDialogId((prev) => {
-        if (prev && items.some((d) => d.id === prev)) {
-          return prev;
+      const incoming = data.items ?? [];
+      setDialogs((prev) => {
+        const seen = new Set(prev.map((d) => d.id));
+        const next = [...prev];
+        for (const d of incoming) {
+          if (!seen.has(d.id)) {
+            seen.add(d.id);
+            next.push(d);
+          }
         }
-        return items[0]?.id ?? null;
+        return next;
       });
+      setCounts(data.counts);
+      setPage(data.page ?? null);
     } catch (err) {
       if (seq !== listReqSeq.current) return;
       setError(
         err instanceof ApiError
           ? err.message
-          : "Не удалось загрузить список диалогов",
+          : "Не удалось загрузить следующие диалоги",
       );
     } finally {
       if (seq === listReqSeq.current) {
-        setLoading(false);
+        setLoadingMore(false);
       }
     }
-  }, [
-    canViewDialogs,
-    channelFilter,
-    stateFilter,
-    debouncedQuery,
-    onBadgesSync,
-  ]);
+  };
 
   const fetchMessages = useCallback(
     async (dialogId: string) => {
@@ -174,7 +262,10 @@ export function DialogsPage({
       setMessagesError(null);
 
       try {
-        const res = await getDialogMessages(dialogId);
+        const res = await getDialogMessages(
+          dialogId,
+          isSupport ? supportOrgFilter || undefined : undefined,
+        );
         if (seq !== msgReqSeq.current) return;
         setActiveDialog(res.dialog);
         setMessages(res.messages ?? []);
@@ -191,7 +282,7 @@ export function DialogsPage({
         }
       }
     },
-    [],
+    [isSupport, supportOrgFilter],
   );
 
   useEffect(() => {
@@ -211,7 +302,7 @@ export function DialogsPage({
   // Refresh list & open thread on incoming SSE dialog events.
   useEffect(() => {
     if (realtimeTick <= 0) return;
-    void fetchDialogsList();
+    void fetchDialogsList({ preserveLoadedCount: true });
     if (
       selectedDialogId &&
       (!lastUpdatedDialogId || lastUpdatedDialogId === selectedDialogId)
@@ -245,24 +336,32 @@ export function DialogsPage({
     setMessagesError(null);
     setNotice(null);
 
+    const wasClosed = activeDialog.state === "closed";
     try {
-      const res = await takeoverDialog(activeDialog.id);
+      const res = await takeoverDialog(
+        activeDialog.id,
+        wasClosed ? "Оператор открыл закрытый диалог из CRM" : undefined,
+      );
       setActiveDialog(res.dialog);
       setDialogs((prev) =>
         prev.map((d) => (d.id === res.dialog.id ? res.dialog : d)),
       );
       setNotice(
-        "Диалог перехвачен у AI-бота — бот на паузе, можно отвечать пациенту.",
+        wasClosed
+          ? "Диалог снова открыт — можно продолжать переписку с пациентом."
+          : "Диалог перехвачен у AI-бота — бот на паузе, можно отвечать пациенту.",
       );
       await Promise.all([
-        fetchDialogsList(),
+        fetchDialogsList({ preserveLoadedCount: true }),
         syncNeedOperatorBadgeFromServer(),
       ]);
     } catch (err) {
       setMessagesError(
         err instanceof ApiError
           ? err.message
-          : "Не удалось перехватить диалог у бота",
+          : wasClosed
+            ? "Не удалось открыть диалог снова"
+            : "Не удалось перехватить диалог у бота",
       );
     } finally {
       setActionBusy(null);
@@ -462,6 +561,21 @@ export function DialogsPage({
         </div>
 
         <div className="flex items-center gap-2">
+          {isSupport && (
+            <select
+              aria-label="Клиника для просмотра"
+              value={supportOrgFilter}
+              onChange={(e) => setSupportOrgFilter(e.target.value)}
+              className="h-8 rounded-full border border-primary/20 bg-surface px-3 text-xs text-ink focus:border-primary focus:outline-none"
+            >
+              <option value="">Все доступные клиники</option>
+              {getSupportOrganizations(user).map((org) => (
+                <option key={org.id} value={org.id}>
+                  {org.name}
+                </option>
+              ))}
+            </select>
+          )}
           {counts && counts.need_operator > 0 && (
             <span
               data-testid="dialogs-urgent-counter"
@@ -618,6 +732,27 @@ export function DialogsPage({
               })
             )}
           </div>
+
+          {page?.has_more && (
+            <div className="flex shrink-0 items-center justify-between gap-2 border-t border-divider bg-surface-subtle px-3.5 py-2 text-xs text-muted">
+              <span className="font-mono tabular-nums">
+                {dialogs.length} из {counts?.total ?? page.total}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="dialogs-load-more"
+                onClick={() => void handleLoadMore()}
+                disabled={loadingMore}
+              >
+                {loadingMore && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                Показать ещё
+              </Button>
+            </div>
+          )}
         </aside>
 
         {/* Right: Active Chat Panel */}
@@ -727,21 +862,38 @@ export function DialogsPage({
                 {/* Handoff Action Buttons */}
                 {canMutate && (
                   <div className="flex flex-wrap items-center gap-2">
-                    {activeDialog.state !== "need_operator" && (
+                    {activeDialog.state === "closed" ? (
                       <Button
                         type="button"
                         size="sm"
-                        data-testid="btn-takeover-dialog"
+                        data-testid="btn-reopen-dialog"
                         onClick={() => void handleTakeover()}
                         disabled={actionBusy !== null}
                       >
                         {actionBusy === "takeover" ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         ) : (
-                          <Hand className="h-3.5 w-3.5" />
+                          <RotateCcw className="h-3.5 w-3.5" />
                         )}
-                        Взять диалог у бота
+                        Открыть снова
                       </Button>
+                    ) : (
+                      activeDialog.state !== "need_operator" && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          data-testid="btn-takeover-dialog"
+                          onClick={() => void handleTakeover()}
+                          disabled={actionBusy !== null}
+                        >
+                          {actionBusy === "takeover" ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Hand className="h-3.5 w-3.5" />
+                          )}
+                          Взять диалог у бота
+                        </Button>
+                      )
                     )}
 
                     {activeDialog.state === "need_operator" && (
@@ -878,41 +1030,83 @@ export function DialogsPage({
                   )}
 
                   {activeDialog.state === "closed" ? (
-                    <div className="flex items-center justify-between gap-2 rounded-xl border border-default bg-surface-subtle px-3 py-2 text-xs text-muted">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default bg-surface-subtle px-3 py-2 text-xs text-muted">
                       <span>
-                        Диалог закрыт. Чтобы продолжить переписку, нажмите
-                        «Взять диалог у бота».
+                        Диалог закрыт. Нажмите «Открыть снова», чтобы продолжить
+                        переписку с пациентом.
                       </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void handleTakeover()}
+                        disabled={actionBusy !== null}
+                      >
+                        {actionBusy === "takeover" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RotateCcw className="h-3.5 w-3.5" />
+                        )}
+                        Открыть снова
+                      </Button>
                     </div>
                   ) : (
-                    <form
-                      onSubmit={handleSendForm}
-                      className="flex items-end gap-2.5"
-                    >
-                      <Textarea
-                        aria-label="Ответ пациенту"
-                        data-testid="dialog-message-input"
-                        rows={2}
-                        placeholder="Напишите ответ пациенту… (Enter — отправить, Shift+Enter — перенос)"
-                        value={draft}
-                        onChange={(e) => setDraft(e.target.value)}
-                        onKeyDown={handleTextareaKeyDown}
-                        disabled={actionBusy === "send"}
-                        className="min-h-[44px] flex-1 resize-none"
-                      />
-                      <Button
-                        type="submit"
-                        data-testid="btn-send-message"
-                        disabled={!draft.trim() || actionBusy !== null}
+                    <>
+                      <div
+                        data-testid="dialog-quick-replies"
+                        className="mb-2 flex flex-wrap items-center gap-1.5"
                       >
-                        {actionBusy === "send" ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <Send className="h-4 w-4" />
-                        )}
-                        Отправить
-                      </Button>
-                    </form>
+                        <span className="mr-0.5 text-[11px] font-semibold tracking-widest text-muted uppercase">
+                          Шаблоны:
+                        </span>
+                        {QUICK_REPLY_TEMPLATES.map((tpl) => (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            data-testid={`quick-reply-${tpl.id}`}
+                            onClick={() => {
+                              setDraft((prev) => {
+                                const trimmed = prev.trim();
+                                return trimmed ? `${trimmed} ${tpl.text}` : tpl.text;
+                              });
+                              composerInputRef.current?.focus();
+                            }}
+                            className="rounded-full border border-primary/20 bg-surface-subtle px-2.5 py-0.5 text-xs text-body transition-colors hover:border-primary hover:bg-primary-soft hover:text-ink cursor-pointer"
+                          >
+                            {tpl.label}
+                          </button>
+                        ))}
+                      </div>
+                      <form
+                        onSubmit={handleSendForm}
+                        className="flex items-end gap-2.5"
+                      >
+                        <Textarea
+                          ref={composerInputRef}
+                          aria-label="Ответ пациенту"
+                          data-testid="dialog-message-input"
+                          rows={2}
+                          placeholder="Напишите ответ пациенту… (Enter — отправить, Shift+Enter — перенос)"
+                          value={draft}
+                          onChange={(e) => setDraft(e.target.value)}
+                          onKeyDown={handleTextareaKeyDown}
+                          disabled={actionBusy === "send"}
+                          className="min-h-[44px] flex-1 resize-none"
+                        />
+                        <Button
+                          type="submit"
+                          data-testid="btn-send-message"
+                          disabled={!draft.trim() || actionBusy !== null}
+                        >
+                          {actionBusy === "send" ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Send className="h-4 w-4" />
+                          )}
+                          Отправить
+                        </Button>
+                      </form>
+                    </>
                   )}
                 </div>
               )}

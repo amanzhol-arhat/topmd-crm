@@ -11,6 +11,61 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countTasksFiltered = `-- name: CountTasksFiltered :one
+SELECT COUNT(*)::bigint AS total_count
+FROM tasks t
+LEFT JOIN projects p ON p.id = t.project_id AND p.organization_id = t.organization_id
+LEFT JOIN leads l ON l.id = t.lead_id AND l.organization_id = t.organization_id
+WHERE t.organization_id = $1
+  AND t.scope = ANY($2::text[])
+  AND (
+      $3::text = ''
+      OR ($3::text = 'open' AND t.is_done = false)
+      OR ($3::text = 'done' AND t.is_done = true)
+  )
+  AND (
+      $4::text = ''
+      OR ($4::text = 'none' AND t.assignee_id IS NULL)
+      OR t.assignee_id::text = $4::text
+      OR (
+          $5::text <> ''
+          AND t.assignee_id IS NULL
+          AND BTRIM(t.assignee_label) = BTRIM($5::text)
+      )
+  )
+  AND (
+      $6::text = ''
+      OR t.title ILIKE '%' || $6::text || '%'
+      OR COALESCE(p.name, '') ILIKE '%' || $6::text || '%'
+      OR COALESCE(l.code, '') ILIKE '%' || $6::text || '%'
+      OR t.assignee_label ILIKE '%' || $6::text || '%'
+  )
+`
+
+type CountTasksFilteredParams struct {
+	OrganizationID        string   `json:"organization_id"`
+	Scopes                []string `json:"scopes"`
+	StatusFilter          string   `json:"status_filter"`
+	AssigneeFilter        string   `json:"assignee_filter"`
+	AssigneeLabelFallback string   `json:"assignee_label_fallback"`
+	Query                 string   `json:"query"`
+}
+
+// CRM-23: общее число задач по текущим фильтрам (без пагинации).
+func (q *Queries) CountTasksFiltered(ctx context.Context, arg CountTasksFilteredParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countTasksFiltered,
+		arg.OrganizationID,
+		arg.Scopes,
+		arg.StatusFilter,
+		arg.AssigneeFilter,
+		arg.AssigneeLabelFallback,
+		arg.Query,
+	)
+	var total_count int64
+	err := row.Scan(&total_count)
+	return total_count, err
+}
+
 const createTask = `-- name: CreateTask :one
 INSERT INTO tasks (organization_id, project_id, lead_id, scope, title, assignee_id, assignee_label, due_at, is_done)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -341,7 +396,7 @@ FROM tasks t
 LEFT JOIN projects p ON p.id = t.project_id AND p.organization_id = t.organization_id
 LEFT JOIN leads l ON l.id = t.lead_id AND l.organization_id = t.organization_id
 WHERE t.organization_id = $1 AND t.scope = ANY($2::text[])
-ORDER BY t.is_done ASC, t.due_at ASC NULLS LAST, t.created_at DESC
+ORDER BY t.is_done ASC, t.due_at ASC NULLS LAST, t.created_at DESC, t.id DESC
 `
 
 type ListTasksWithRefsByOrgAndScopesParams struct {
@@ -374,6 +429,112 @@ func (q *Queries) ListTasksWithRefsByOrgAndScopes(ctx context.Context, arg ListT
 	items := []ListTasksWithRefsByOrgAndScopesRow{}
 	for rows.Next() {
 		var i ListTasksWithRefsByOrgAndScopesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrganizationID,
+			&i.ProjectID,
+			&i.LeadID,
+			&i.Scope,
+			&i.Title,
+			&i.AssigneeID,
+			&i.AssigneeLabel,
+			&i.DueAt,
+			&i.IsDone,
+			&i.CreatedAt,
+			&i.ProjectName,
+			&i.LeadCode,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTasksWithRefsFiltered = `-- name: ListTasksWithRefsFiltered :many
+SELECT t.id, t.organization_id, t.project_id, t.lead_id, t.scope, t.title, t.assignee_id, t.assignee_label, t.due_at, t.is_done, t.created_at,
+       COALESCE(p.name, '')::text AS project_name,
+       COALESCE(l.code, '')::text AS lead_code
+FROM tasks t
+LEFT JOIN projects p ON p.id = t.project_id AND p.organization_id = t.organization_id
+LEFT JOIN leads l ON l.id = t.lead_id AND l.organization_id = t.organization_id
+WHERE t.organization_id = $1
+  AND t.scope = ANY($2::text[])
+  AND (
+      $3::text = ''
+      OR ($3::text = 'open' AND t.is_done = false)
+      OR ($3::text = 'done' AND t.is_done = true)
+  )
+  AND (
+      $4::text = ''
+      OR ($4::text = 'none' AND t.assignee_id IS NULL)
+      OR t.assignee_id::text = $4::text
+      OR (
+          $5::text <> ''
+          AND t.assignee_id IS NULL
+          AND BTRIM(t.assignee_label) = BTRIM($5::text)
+      )
+  )
+  AND (
+      $6::text = ''
+      OR t.title ILIKE '%' || $6::text || '%'
+      OR COALESCE(p.name, '') ILIKE '%' || $6::text || '%'
+      OR COALESCE(l.code, '') ILIKE '%' || $6::text || '%'
+      OR t.assignee_label ILIKE '%' || $6::text || '%'
+  )
+ORDER BY t.is_done ASC, t.due_at ASC NULLS LAST, t.created_at DESC, t.id DESC
+LIMIT $8::integer OFFSET $7::integer
+`
+
+type ListTasksWithRefsFilteredParams struct {
+	OrganizationID        string   `json:"organization_id"`
+	Scopes                []string `json:"scopes"`
+	StatusFilter          string   `json:"status_filter"`
+	AssigneeFilter        string   `json:"assignee_filter"`
+	AssigneeLabelFallback string   `json:"assignee_label_fallback"`
+	Query                 string   `json:"query"`
+	RowOffset             int32    `json:"row_offset"`
+	RowLimit              int32    `json:"row_limit"`
+}
+
+type ListTasksWithRefsFilteredRow struct {
+	ID             pgtype.UUID        `json:"id"`
+	OrganizationID string             `json:"organization_id"`
+	ProjectID      pgtype.UUID        `json:"project_id"`
+	LeadID         pgtype.UUID        `json:"lead_id"`
+	Scope          string             `json:"scope"`
+	Title          string             `json:"title"`
+	AssigneeID     pgtype.UUID        `json:"assignee_id"`
+	AssigneeLabel  string             `json:"assignee_label"`
+	DueAt          pgtype.Timestamptz `json:"due_at"`
+	IsDone         bool               `json:"is_done"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	ProjectName    string             `json:"project_name"`
+	LeadCode       string             `json:"lead_code"`
+}
+
+// CRM-23: серверная фильтрация и пагинация списка задач.
+func (q *Queries) ListTasksWithRefsFiltered(ctx context.Context, arg ListTasksWithRefsFilteredParams) ([]ListTasksWithRefsFilteredRow, error) {
+	rows, err := q.db.Query(ctx, listTasksWithRefsFiltered,
+		arg.OrganizationID,
+		arg.Scopes,
+		arg.StatusFilter,
+		arg.AssigneeFilter,
+		arg.AssigneeLabelFallback,
+		arg.Query,
+		arg.RowOffset,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTasksWithRefsFilteredRow{}
+	for rows.Next() {
+		var i ListTasksWithRefsFilteredRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.OrganizationID,
@@ -433,6 +594,63 @@ func (q *Queries) RescheduleOpenLeadTask(ctx context.Context, arg RescheduleOpen
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const summarizeTasksByOrgAndScopes = `-- name: SummarizeTasksByOrgAndScopes :one
+SELECT COUNT(*)::bigint AS total_count,
+       COUNT(*) FILTER (WHERE NOT t.is_done)::bigint AS open_count,
+       COUNT(*) FILTER (WHERE t.is_done)::bigint AS done_count,
+       COUNT(*) FILTER (
+           WHERE NOT t.is_done
+             AND (
+                 ($1::text <> '' AND t.assignee_id::text = $1::text)
+                 OR ($2::text <> '' AND t.assignee_id IS NULL AND BTRIM(t.assignee_label) = BTRIM($2::text))
+             )
+       )::bigint AS my_open_count,
+       COUNT(*) FILTER (
+           WHERE NOT t.is_done
+             AND t.due_at IS NOT NULL
+             AND t.due_at < $3::timestamptz
+       )::bigint AS overdue_count
+FROM tasks t
+WHERE t.organization_id = $4
+  AND t.scope = ANY($5::text[])
+`
+
+type SummarizeTasksByOrgAndScopesParams struct {
+	MyUserID       string             `json:"my_user_id"`
+	MyFullName     string             `json:"my_full_name"`
+	NowAt          pgtype.Timestamptz `json:"now_at"`
+	OrganizationID string             `json:"organization_id"`
+	Scopes         []string           `json:"scopes"`
+}
+
+type SummarizeTasksByOrgAndScopesRow struct {
+	TotalCount   int64 `json:"total_count"`
+	OpenCount    int64 `json:"open_count"`
+	DoneCount    int64 `json:"done_count"`
+	MyOpenCount  int64 `json:"my_open_count"`
+	OverdueCount int64 `json:"overdue_count"`
+}
+
+// CRM-23: сводные счётчики задач (всего, открытые, выполненные, мои открытые, просроченные) без пагинации.
+func (q *Queries) SummarizeTasksByOrgAndScopes(ctx context.Context, arg SummarizeTasksByOrgAndScopesParams) (SummarizeTasksByOrgAndScopesRow, error) {
+	row := q.db.QueryRow(ctx, summarizeTasksByOrgAndScopes,
+		arg.MyUserID,
+		arg.MyFullName,
+		arg.NowAt,
+		arg.OrganizationID,
+		arg.Scopes,
+	)
+	var i SummarizeTasksByOrgAndScopesRow
+	err := row.Scan(
+		&i.TotalCount,
+		&i.OpenCount,
+		&i.DoneCount,
+		&i.MyOpenCount,
+		&i.OverdueCount,
+	)
+	return i, err
 }
 
 const toggleTaskDone = `-- name: ToggleTaskDone :one

@@ -2,6 +2,7 @@ import {
   AlertCircle,
   Columns3,
   List,
+  Loader2,
   Plus,
   RefreshCw,
   Shield,
@@ -24,6 +25,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ApiError, cancelLeadBooking, listLeads, updateLead } from "@/lib/api";
 import { formatKZT } from "@/lib/format";
+import { getSupportOrganizations } from "@/lib/piiRevealCache";
 import { buildPath, useAppRouter } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import {
@@ -35,6 +37,7 @@ import {
   type LeadDTO,
   type LeadDetailDTO,
   type LeadStageId,
+  type PageMeta,
   type UserProfile,
 } from "@/types/crm";
 
@@ -59,7 +62,9 @@ export function LeadsPage({
 }: LeadsPageProps) {
   const [leads, setLeads] = useState<LeadDTO[]>([]);
   const [aggregates, setAggregates] = useState<LeadAggregates | null>(null);
+  const [page, setPage] = useState<PageMeta | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -157,60 +162,120 @@ export function LeadsPage({
   }, [searchQuery]);
 
   const requestSeq = useRef(0);
+  const loadedCountRef = useRef(0);
+  loadedCountRef.current = leads.length;
 
-  const fetchLeadsList = useCallback(async () => {
-    if (!canViewLeads) {
-      setLoading(false);
-      return;
-    }
+  const fetchLeadsList = useCallback(
+    async (options?: { preserveLoadedCount?: boolean }) => {
+      if (!canViewLeads) {
+        setLoading(false);
+        return;
+      }
 
-    const seq = ++requestSeq.current;
-    setLoading(true);
+      const seq = ++requestSeq.current;
+      setLoading(true);
+      setError(null);
+
+      const refreshLimit =
+        options?.preserveLoadedCount && loadedCountRef.current > 50
+          ? Math.min(loadedCountRef.current, 200)
+          : undefined;
+
+      try {
+        const data = await listLeads({
+          channel: channelFilter,
+          status: stageFilter,
+          assignee: assigneeFilter,
+          sort: sortOrder,
+          q: debouncedQuery,
+          organizationId: isSupport ? supportOrgFilter : undefined,
+          limit: refreshLimit,
+        });
+        if (seq !== requestSeq.current) return;
+        setLeads(data.items ?? []);
+        setAggregates(data.aggregates);
+        setPage(data.page ?? null);
+
+        // Update global sidebar badge for new leads when unfiltered
+        if (
+          channelFilter === "all" &&
+          !stageFilter &&
+          !assigneeFilter &&
+          !debouncedQuery.trim() &&
+          (!isSupport || !supportOrgFilter)
+        ) {
+          onBadgesSync(data.aggregates?.by_status?.new?.count ?? 0);
+        }
+      } catch (err) {
+        if (seq !== requestSeq.current) return;
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : "Не удалось загрузить список заявок",
+        );
+      } finally {
+        if (seq === requestSeq.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [
+      canViewLeads,
+      channelFilter,
+      stageFilter,
+      assigneeFilter,
+      sortOrder,
+      debouncedQuery,
+      isSupport,
+      supportOrgFilter,
+      onBadgesSync,
+    ],
+  );
+
+  const handleLoadMore = async () => {
+    if (!canViewLeads || loading || loadingMore || !page?.has_more) return;
+    const seq = requestSeq.current;
+    setLoadingMore(true);
     setError(null);
-
     try {
       const data = await listLeads({
         channel: channelFilter,
         status: stageFilter,
         assignee: assigneeFilter,
+        sort: sortOrder,
         q: debouncedQuery,
         organizationId: isSupport ? supportOrgFilter : undefined,
+        limit: page.limit || 50,
+        offset: leads.length,
       });
       if (seq !== requestSeq.current) return;
-      setLeads(data.items ?? []);
+      const incoming = data.items ?? [];
+      setLeads((prev) => {
+        const seen = new Set(prev.map((item) => item.id));
+        const next = [...prev];
+        for (const item of incoming) {
+          if (!seen.has(item.id)) {
+            seen.add(item.id);
+            next.push(item);
+          }
+        }
+        return next;
+      });
       setAggregates(data.aggregates);
-
-      // Update global sidebar badge for new leads when unfiltered
-      if (
-        channelFilter === "all" &&
-        !stageFilter &&
-        !assigneeFilter &&
-        !debouncedQuery.trim()
-      ) {
-        onBadgesSync(data.aggregates?.by_status?.new?.count ?? 0);
-      }
+      setPage(data.page ?? null);
     } catch (err) {
       if (seq !== requestSeq.current) return;
       setError(
         err instanceof ApiError
           ? err.message
-          : "Не удалось загрузить список заявок",
+          : "Не удалось загрузить следующие заявки",
       );
     } finally {
       if (seq === requestSeq.current) {
-        setLoading(false);
+        setLoadingMore(false);
       }
     }
-  }, [
-    canViewLeads,
-    channelFilter,
-    stageFilter,
-    assigneeFilter,
-    debouncedQuery,
-    isSupport,
-    supportOrgFilter,
-    onBadgesSync,
-  ]);
+  };
 
   useEffect(() => {
     void fetchLeadsList();
@@ -218,7 +283,7 @@ export function LeadsPage({
 
   useEffect(() => {
     if (realtimeTick > 0) {
-      void fetchLeadsList();
+      void fetchLeadsList({ preserveLoadedCount: true });
     }
   }, [realtimeTick, fetchLeadsList]);
 
@@ -321,10 +386,9 @@ export function LeadsPage({
             <CardTitle>Раздел «Заявки» недоступен для роли Команда TopMD</CardTitle>
           </CardHeader>
           <CardContent className="text-sm text-body">
-            По требованиям безопасности и изоляции персональных данных пациентов
-            роль <code>topmd_team</code> работает с проектами внедрения,
-            внутренними задачами (<code>scope = internal</code>) и сводной
-            аналитикой.
+            По требованиям безопасности и защиты персональных данных пациентов
+            команда внедрения TopMD работает с проектами клиник, внутренними
+            задачами и сводной аналитикой.
           </CardContent>
         </Card>
       </div>
@@ -396,7 +460,11 @@ export function LeadsPage({
                 className="h-8 rounded-full border border-primary/20 bg-surface px-3 text-xs text-ink focus:border-primary focus:outline-none"
               >
                 <option value="">Все доступные клиники</option>
-                <option value="rakhat">Клиника «Рахат»</option>
+                {getSupportOrganizations(user).map((org) => (
+                  <option key={org.id} value={org.id}>
+                    {org.name}
+                  </option>
+                ))}
               </select>
             )}
 
@@ -579,6 +647,32 @@ export function LeadsPage({
           }}
           onScrollTable={onInteract}
         />
+      )}
+
+      {page?.has_more && (
+        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-divider bg-surface px-5 py-2.5 text-xs text-muted">
+          <span>
+            Показано{" "}
+            <strong className="font-mono font-semibold text-ink tabular-nums">
+              {leads.length}
+            </strong>{" "}
+            из{" "}
+            <strong className="font-mono font-semibold text-ink tabular-nums">
+              {totalCount}
+            </strong>
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="leads-load-more"
+            onClick={() => void handleLoadMore()}
+            disabled={loadingMore}
+          >
+            {loadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            Показать ещё
+          </Button>
+        </div>
       )}
 
       {/* Create Lead Modal */}

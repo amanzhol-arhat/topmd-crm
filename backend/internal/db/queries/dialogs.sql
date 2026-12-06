@@ -50,7 +50,35 @@ WHERE d.organization_id = sqlc.arg(organization_id)
           )
       )
   )
-ORDER BY d.last_message_at DESC;
+ORDER BY d.last_message_at DESC, d.id DESC
+LIMIT sqlc.arg(row_limit)::integer OFFSET sqlc.arg(row_offset)::integer;
+
+-- name: AggregateDialogsFiltered :many
+-- CRM-23: счётчики по статусам диалогов для тех же фильтров, но по всей выборке (без пагинации).
+SELECT d.state,
+       COUNT(*)::bigint AS dialog_count
+FROM dialogs d
+JOIN contacts c ON c.id = d.contact_id AND c.organization_id = d.organization_id
+LEFT JOIN leads l ON l.id = d.lead_id AND l.organization_id = d.organization_id
+WHERE d.organization_id = sqlc.arg(organization_id)
+  AND (sqlc.arg(channel)::text = '' OR d.channel = sqlc.arg(channel)::text)
+  AND (sqlc.arg(state)::text = '' OR d.state = sqlc.arg(state)::text)
+  AND (
+      sqlc.arg(query)::text = ''
+      OR COALESCE(l.code, '') ILIKE '%' || sqlc.arg(query)::text || '%'
+      OR COALESCE(l.need, '') ILIKE '%' || sqlc.arg(query)::text || '%'
+      OR (
+          sqlc.arg(search_pii)::boolean
+          AND (
+              d.last_message ILIKE '%' || sqlc.arg(query)::text || '%'
+              OR d.external_chat_id ILIKE '%' || sqlc.arg(query)::text || '%'
+              OR c.display_name ILIKE '%' || sqlc.arg(query)::text || '%'
+              OR COALESCE(c.phone, '') ILIKE '%' || sqlc.arg(query)::text || '%'
+              OR COALESCE(c.ig_username, '') ILIKE '%' || sqlc.arg(query)::text || '%'
+          )
+      )
+  )
+GROUP BY d.state;
 
 -- name: CreateDialog :one
 INSERT INTO dialogs (organization_id, contact_id, lead_id, channel, external_chat_id, state, last_message, last_message_at)

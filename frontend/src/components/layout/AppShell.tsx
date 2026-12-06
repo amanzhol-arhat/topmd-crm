@@ -41,8 +41,42 @@ export interface NavItemConfig {
   adminOnly?: boolean;
 }
 
-/** Sections that filter by the header search themselves; elsewhere typing jumps to «Заявки». */
-const SEARCHABLE_SECTIONS = new Set<NavSectionId>(["leads", "contacts"]);
+/** Sections that filter their own list directly by the header search query. */
+const SECTION_SEARCH_PLACEHOLDERS: Record<NavSectionId, string> = {
+  leads: "пациент, телефон, врач, заявка",
+  dialogs: "пациент, телефон, сообщение, код заявки",
+  contacts: "имя пациента, телефон, Instagram, филиал",
+  projects: "название проекта, тег, шаг внедрения",
+  tasks: "задача, проект, код заявки, исполнитель",
+  staff: "имя сотрудника или email",
+  analytics: "введите запрос и выберите раздел для поиска",
+  automation: "введите запрос и выберите раздел для поиска",
+  documents: "введите запрос и выберите раздел для поиска",
+  kb: "введите запрос и выберите раздел для поиска",
+};
+
+const DIRECT_SEARCH_SECTIONS = new Set<NavSectionId>([
+  "leads",
+  "dialogs",
+  "contacts",
+  "projects",
+  "tasks",
+  "staff",
+]);
+
+function getRoleSearchSections(role: UserProfile["role"]): NavSectionId[] {
+  switch (role) {
+    case "topmd_team":
+      return ["tasks", "projects"];
+    case "topmd_support":
+      return ["leads", "dialogs", "contacts"];
+    case "clinic_admin":
+      return ["leads", "dialogs", "contacts", "tasks", "projects", "staff"];
+    case "clinic_operator":
+    default:
+      return ["leads", "dialogs", "contacts", "tasks", "projects"];
+  }
+}
 
 export const NAV_ITEMS: readonly NavItemConfig[] = [
   { id: "leads", label: "Заявки", phase: "v1", icon: Inbox },
@@ -98,11 +132,13 @@ export function AppShell({
 }: AppShellProps) {
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [searchFocused, setSearchFocused] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!notifOpen && !profileOpen) return;
+    if (!notifOpen && !profileOpen && !searchFocused) return;
     const handleOutside = (e: MouseEvent) => {
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
         setNotifOpen(false);
@@ -113,10 +149,13 @@ export function AppShell({
       ) {
         setProfileOpen(false);
       }
+      if (searchRef.current && !searchRef.current.contains(e.target as Node)) {
+        setSearchFocused(false);
+      }
     };
     document.addEventListener("mousedown", handleOutside);
     return () => document.removeEventListener("mousedown", handleOutside);
-  }, [notifOpen, profileOpen]);
+  }, [notifOpen, profileOpen, searchFocused]);
 
   const v1Items = NAV_ITEMS.filter(
     (item) =>
@@ -265,23 +304,36 @@ export function AppShell({
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Top Header */}
         <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-default bg-surface px-5">
-          {/* Global Search */}
-          <div className="relative w-full max-w-md">
+          {/* Section-scoped Search + Cross-section Jump */}
+          <div ref={searchRef} className="relative w-full max-w-md">
             <Search className="pointer-events-none absolute top-2.5 left-3.5 h-4 w-4 text-muted" />
             <input
               type="search"
               value={searchQuery}
+              onFocus={() => setSearchFocused(true)}
               onChange={(e) => {
                 onSearchChange(e.target.value);
+              }}
+              onKeyDown={(e) => {
                 if (
-                  !SEARCHABLE_SECTIONS.has(activeSection) &&
-                  e.target.value.trim()
+                  e.key === "Enter" &&
+                  searchQuery.trim() &&
+                  !DIRECT_SEARCH_SECTIONS.has(activeSection)
                 ) {
-                  handleSelectNavSection("leads");
+                  const fallback = getRoleSearchSections(user.role)[0];
+                  if (fallback) {
+                    handleSelectNavSection(fallback);
+                    setSearchFocused(false);
+                  }
+                } else if (e.key === "Escape") {
+                  setSearchFocused(false);
                 }
               }}
-              placeholder="пациент, телефон, врач, заявка"
-              aria-label="Глобальный поиск"
+              placeholder={
+                SECTION_SEARCH_PLACEHOLDERS[activeSection] ??
+                "пациент, телефон, врач, заявка"
+              }
+              aria-label="Поиск в разделе"
               className="h-9 w-full rounded-full border border-default bg-page pr-8 pl-9 text-sm text-ink placeholder:text-muted/80 transition-colors focus:border-primary focus:bg-surface focus:outline-none focus:ring-2 focus:ring-primary/25"
             />
             {searchQuery && (
@@ -293,6 +345,42 @@ export function AppShell({
               >
                 <X className="h-3.5 w-3.5" />
               </button>
+            )}
+
+            {searchFocused && searchQuery.trim() !== "" && (
+              <div
+                data-testid="search-section-switcher"
+                className="absolute top-11 left-0 z-40 w-full rounded-2xl border border-primary/20 bg-surface p-2.5 shadow-md"
+              >
+                <div className="mb-1.5 px-1.5 text-[11px] font-semibold tracking-widest text-muted uppercase">
+                  {DIRECT_SEARCH_SECTIONS.has(activeSection)
+                    ? "Искать этот запрос в другом разделе"
+                    : "Выберите раздел для поиска"}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {getRoleSearchSections(user.role)
+                    .filter((secId) => secId !== activeSection)
+                    .map((secId) => {
+                      const cfg = NAV_ITEMS.find((n) => n.id === secId);
+                      if (!cfg) return null;
+                      const Icon = cfg.icon;
+                      return (
+                        <button
+                          key={secId}
+                          type="button"
+                          onClick={() => {
+                            handleSelectNavSection(secId);
+                            setSearchFocused(false);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-primary/20 bg-surface-subtle px-3 py-1 text-xs font-medium text-ink transition-colors hover:border-primary hover:bg-primary-soft cursor-pointer"
+                        >
+                          <Icon className="h-3.5 w-3.5 text-primary" />
+                          <span>{cfg.label}</span>
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
             )}
           </div>
 

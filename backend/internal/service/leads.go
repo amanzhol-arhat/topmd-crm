@@ -63,6 +63,7 @@ type LeadStore interface {
 	GetLeadByCode(ctx context.Context, arg sqlc.GetLeadByCodeParams) (sqlc.Lead, error)
 	GetLeadWithContactByID(ctx context.Context, arg sqlc.GetLeadWithContactByIDParams) (sqlc.GetLeadWithContactByIDRow, error)
 	ListLeadsWithContactFiltered(ctx context.Context, arg sqlc.ListLeadsWithContactFilteredParams) ([]sqlc.ListLeadsWithContactFilteredRow, error)
+	AggregateLeadsFiltered(ctx context.Context, arg sqlc.AggregateLeadsFilteredParams) ([]sqlc.AggregateLeadsFilteredRow, error)
 	FindRecentActiveLeadByContact(ctx context.Context, arg sqlc.FindRecentActiveLeadByContactParams) (sqlc.Lead, error)
 	LockLeadOrgSequence(ctx context.Context, organizationID string) error
 	NextLeadCodeNumber(ctx context.Context, organizationID string) (int32, error)
@@ -185,9 +186,10 @@ type LeadAggregates struct {
 type LeadListResult struct {
 	Items      []LeadDTO      `json:"items"`
 	Aggregates LeadAggregates `json:"aggregates"`
+	Page       PageMeta       `json:"page"`
 }
 
-// ListLeadsFilter specifies filtering criteria for GET /api/leads.
+// ListLeadsFilter specifies filtering, sorting, and pagination criteria for GET /api/leads.
 type ListLeadsFilter struct {
 	Channel        string
 	Status         string
@@ -195,6 +197,11 @@ type ListLeadsFilter struct {
 	RequestedOrgID string
 	// Assignee: "" — все, "me" — текущий пользователь, "none" — без ответственного, иначе UUID сотрудника.
 	Assignee string
+	// Sort: "" / "new" | "old" | "updated" | "amount" | "callback".
+	Sort     string
+	Limit    int
+	HasLimit bool
+	Offset   int
 }
 
 // CreateLeadInput specifies payload fields for creating (or deduplicating) a lead.
@@ -384,6 +391,16 @@ func (s *LeadService) ListLeads(ctx context.Context, p Principal, filter ListLea
 
 	query := strings.TrimSpace(filter.Query)
 
+	sortOrder, err := normalizeLeadSortOrder(filter.Sort)
+	if err != nil {
+		return LeadListResult{}, err
+	}
+
+	limit, offset, err := NormalizePageParams(filter.Limit, filter.Offset, filter.HasLimit)
+	if err != nil {
+		return LeadListResult{}, err
+	}
+
 	assigneeFilter := strings.ToLower(strings.TrimSpace(filter.Assignee))
 	switch assigneeFilter {
 	case "", "none":
@@ -404,7 +421,6 @@ func (s *LeadService) ListLeads(ctx context.Context, p Principal, filter ListLea
 		orgIDs    []string
 		masked    bool
 		searchPII bool
-		err       error
 	)
 
 	switch p.Role {
@@ -423,43 +439,82 @@ func (s *LeadService) ListLeads(ctx context.Context, p Principal, filter ListLea
 		return LeadListResult{}, ErrForbidden
 	}
 
-	items := make([]LeadDTO, 0)
+	agg := newEmptyLeadAggregates()
 	for _, orgID := range orgIDs {
-		rows, err := s.store.ListLeadsWithContactFiltered(ctx, sqlc.ListLeadsWithContactFilteredParams{
+		aggRows, err := s.store.AggregateLeadsFiltered(ctx, sqlc.AggregateLeadsFilteredParams{
 			OrganizationID: orgID,
 			Channel:        channel,
 			Status:         status,
+			AssigneeFilter: assigneeFilter,
 			Query:          query,
 			SearchPii:      searchPII,
-			AssigneeFilter: assigneeFilter,
 		})
 		if err != nil {
-			return LeadListResult{}, fmt.Errorf("list leads for org %s: %w", orgID, err)
+			return LeadListResult{}, fmt.Errorf("aggregate leads for org %s: %w", orgID, err)
 		}
-		var aliases contactNameAliases
-		if masked && len(rows) > 0 {
-			if aliases, err = loadContactNameAliases(ctx, s.store, orgID); err != nil {
-				return LeadListResult{}, err
-			}
-		}
-		for _, r := range rows {
-			dto := leadRowToDTO(r, masked)
-			if masked {
-				aliases.redactLead(&dto, r.ContactID, r.ContactPhone)
-			}
-			items = append(items, dto)
-		}
+		mergeLeadAggregateRows(&agg, aggRows)
 	}
 
-	if len(orgIDs) > 1 {
-		sort.Slice(items, func(i, j int) bool {
-			return items[i].CreatedAt.After(items[j].CreatedAt)
-		})
+	multiOrg := len(orgIDs) > 1
+	rowLimit := int32(limit)
+	rowOffset := int32(offset)
+	if multiOrg {
+		rowLimit = MultiOrgFetchLimit(limit, offset)
+		rowOffset = 0
+	}
+
+	items := make([]LeadDTO, 0)
+	if offset < agg.TotalCount {
+		for _, orgID := range orgIDs {
+			rows, err := s.store.ListLeadsWithContactFiltered(ctx, sqlc.ListLeadsWithContactFilteredParams{
+				OrganizationID: orgID,
+				Channel:        channel,
+				Status:         status,
+				Query:          query,
+				SearchPii:      searchPII,
+				AssigneeFilter: assigneeFilter,
+				SortOrder:      sortOrder,
+				RowLimit:       rowLimit,
+				RowOffset:      rowOffset,
+			})
+			if err != nil {
+				return LeadListResult{}, fmt.Errorf("list leads for org %s: %w", orgID, err)
+			}
+			var aliases contactNameAliases
+			if masked && len(rows) > 0 {
+				if aliases, err = loadContactNameAliases(ctx, s.store, orgID); err != nil {
+					return LeadListResult{}, err
+				}
+			}
+			for _, r := range rows {
+				dto := leadRowToDTO(r, masked)
+				if masked {
+					aliases.redactLead(&dto, r.ContactID, r.ContactPhone)
+				}
+				items = append(items, dto)
+			}
+		}
+
+		if multiOrg {
+			sort.Slice(items, func(i, j int) bool {
+				return leadSortLess(items[i], items[j], sortOrder)
+			})
+			if offset >= len(items) {
+				items = []LeadDTO{}
+			} else {
+				end := offset + limit
+				if end > len(items) {
+					end = len(items)
+				}
+				items = items[offset:end]
+			}
+		}
 	}
 
 	return LeadListResult{
 		Items:      items,
-		Aggregates: computeLeadAggregates(items),
+		Aggregates: agg,
+		Page:       BuildPageMeta(limit, offset, agg.TotalCount, len(items)),
 	}, nil
 }
 
@@ -1456,6 +1511,77 @@ func (s *LeadService) resolveSupportOrgs(ctx context.Context, requestedOrgID str
 		}
 	}
 	return allowed, nil
+}
+
+func newEmptyLeadAggregates() LeadAggregates {
+	return LeadAggregates{
+		ByStatus: map[string]LeadStatusAggregate{
+			LeadStatusNew:    {},
+			LeadStatusWork:   {},
+			LeadStatusCB:     {},
+			LeadStatusDone:   {},
+			LeadStatusNoCall: {},
+			LeadStatusRef:    {},
+		},
+	}
+}
+
+func mergeLeadAggregateRows(agg *LeadAggregates, rows []sqlc.AggregateLeadsFilteredRow) {
+	for _, r := range rows {
+		cnt := int(r.LeadCount)
+		agg.TotalCount += cnt
+		st := agg.ByStatus[r.Status]
+		st.Count += cnt
+		st.AmountKZT += r.AmountKzt
+		agg.ByStatus[r.Status] = st
+
+		if IsActiveLeadStatus(r.Status) {
+			agg.InWorkCount += cnt
+			agg.InWorkAmountKZ += r.AmountKzt
+		}
+	}
+}
+
+func normalizeLeadSortOrder(raw string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "", "new":
+		return "new", nil
+	case "old", "updated", "amount", "callback":
+		return s, nil
+	default:
+		return "", fmt.Errorf("%w: invalid sort", ErrBadRequest)
+	}
+}
+
+func leadSortLess(a, b LeadDTO, sortOrder string) bool {
+	switch sortOrder {
+	case "old":
+		if !a.CreatedAt.Equal(b.CreatedAt) {
+			return a.CreatedAt.Before(b.CreatedAt)
+		}
+	case "updated":
+		if !a.UpdatedAt.Equal(b.UpdatedAt) {
+			return a.UpdatedAt.After(b.UpdatedAt)
+		}
+	case "amount":
+		if a.AmountKZT != b.AmountKZT {
+			return a.AmountKZT > b.AmountKZT
+		}
+	case "callback":
+		aHas := a.CallbackAt != nil
+		bHas := b.CallbackAt != nil
+		if aHas != bHas {
+			return aHas
+		}
+		if aHas && bHas && !a.CallbackAt.Equal(*b.CallbackAt) {
+			return a.CallbackAt.Before(*b.CallbackAt)
+		}
+	}
+	if !a.CreatedAt.Equal(b.CreatedAt) {
+		return a.CreatedAt.After(b.CreatedAt)
+	}
+	return a.ID > b.ID
 }
 
 func computeLeadAggregates(items []LeadDTO) LeadAggregates {

@@ -11,6 +11,81 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const aggregateLeadsFiltered = `-- name: AggregateLeadsFiltered :many
+SELECT l.status,
+       COUNT(*)::bigint AS lead_count,
+       COALESCE(SUM(l.amount_kzt), 0)::bigint AS amount_kzt
+FROM leads l
+JOIN contacts c ON c.id = l.contact_id AND c.organization_id = l.organization_id
+WHERE l.organization_id = $1
+  AND ($2::text = '' OR l.channel = $2::text)
+  AND ($3::text = '' OR l.status = $3::text)
+  AND (
+      $4::text = ''
+      OR ($4::text = 'none' AND l.assignee_id IS NULL)
+      OR l.assignee_id::text = $4::text
+  )
+  AND (
+      $5::text = ''
+      OR l.code ILIKE '%' || $5::text || '%'
+      OR l.need ILIKE '%' || $5::text || '%'
+      OR l.ai_summary ILIKE '%' || $5::text || '%'
+      OR (
+          $6::boolean
+          AND (
+              c.display_name ILIKE '%' || $5::text || '%'
+              OR COALESCE(c.phone, '') ILIKE '%' || $5::text || '%'
+              OR COALESCE(c.ig_username, '') ILIKE '%' || $5::text || '%'
+          )
+      )
+  )
+GROUP BY l.status
+`
+
+type AggregateLeadsFilteredParams struct {
+	OrganizationID string `json:"organization_id"`
+	Channel        string `json:"channel"`
+	Status         string `json:"status"`
+	AssigneeFilter string `json:"assignee_filter"`
+	Query          string `json:"query"`
+	SearchPii      bool   `json:"search_pii"`
+}
+
+type AggregateLeadsFilteredRow struct {
+	Status    string `json:"status"`
+	LeadCount int64  `json:"lead_count"`
+	AmountKzt int64  `json:"amount_kzt"`
+}
+
+// CRM-23: счётчики и суммы по этапам для тех же фильтров, что и ListLeadsWithContactFiltered,
+// но по всей выборке (без пагинации) — шапка канбана и бейджи не зависят от загруженной страницы.
+func (q *Queries) AggregateLeadsFiltered(ctx context.Context, arg AggregateLeadsFilteredParams) ([]AggregateLeadsFilteredRow, error) {
+	rows, err := q.db.Query(ctx, aggregateLeadsFiltered,
+		arg.OrganizationID,
+		arg.Channel,
+		arg.Status,
+		arg.AssigneeFilter,
+		arg.Query,
+		arg.SearchPii,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AggregateLeadsFilteredRow{}
+	for rows.Next() {
+		var i AggregateLeadsFilteredRow
+		if err := rows.Scan(&i.Status, &i.LeadCount, &i.AmountKzt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createLead = `-- name: CreateLead :one
 INSERT INTO leads (
     code, organization_id, project_id, contact_id, channel, lead_type, status,
@@ -556,7 +631,14 @@ WHERE l.organization_id = $1
           )
       )
   )
-ORDER BY l.created_at DESC
+ORDER BY
+  CASE WHEN $7::text = 'old' THEN l.created_at END ASC,
+  CASE WHEN $7::text = 'updated' THEN l.updated_at END DESC,
+  CASE WHEN $7::text = 'amount' THEN l.amount_kzt END DESC,
+  CASE WHEN $7::text = 'callback' THEN l.callback_at END ASC NULLS LAST,
+  l.created_at DESC,
+  l.id DESC
+LIMIT $9::integer OFFSET $8::integer
 `
 
 type ListLeadsWithContactFilteredParams struct {
@@ -566,6 +648,9 @@ type ListLeadsWithContactFilteredParams struct {
 	AssigneeFilter string `json:"assignee_filter"`
 	Query          string `json:"query"`
 	SearchPii      bool   `json:"search_pii"`
+	SortOrder      string `json:"sort_order"`
+	RowOffset      int32  `json:"row_offset"`
+	RowLimit       int32  `json:"row_limit"`
 }
 
 type ListLeadsWithContactFilteredRow struct {
@@ -595,6 +680,8 @@ type ListLeadsWithContactFilteredRow struct {
 	ContactCreatedAt   pgtype.Timestamptz `json:"contact_created_at"`
 }
 
+// CRM-23: серверная сортировка (sort_order: new | old | updated | amount | callback)
+// и пагинация. Порядок обязан совпадать с service.leadSortLess (слияние организаций поддержки).
 func (q *Queries) ListLeadsWithContactFiltered(ctx context.Context, arg ListLeadsWithContactFilteredParams) ([]ListLeadsWithContactFilteredRow, error) {
 	rows, err := q.db.Query(ctx, listLeadsWithContactFiltered,
 		arg.OrganizationID,
@@ -603,6 +690,9 @@ func (q *Queries) ListLeadsWithContactFiltered(ctx context.Context, arg ListLead
 		arg.AssigneeFilter,
 		arg.Query,
 		arg.SearchPii,
+		arg.SortOrder,
+		arg.RowOffset,
+		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err

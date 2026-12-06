@@ -41,6 +41,7 @@ type DialogStore interface {
 	GetUserByID(ctx context.Context, arg sqlc.GetUserByIDParams) (sqlc.User, error)
 	GetDialogWithContactByID(ctx context.Context, arg sqlc.GetDialogWithContactByIDParams) (sqlc.GetDialogWithContactByIDRow, error)
 	ListDialogsWithContactFiltered(ctx context.Context, arg sqlc.ListDialogsWithContactFilteredParams) ([]sqlc.ListDialogsWithContactFilteredRow, error)
+	AggregateDialogsFiltered(ctx context.Context, arg sqlc.AggregateDialogsFilteredParams) ([]sqlc.AggregateDialogsFilteredRow, error)
 	UpdateDialogState(ctx context.Context, arg sqlc.UpdateDialogStateParams) (sqlc.Dialog, error)
 	UpdateDialogLastMessage(ctx context.Context, arg sqlc.UpdateDialogLastMessageParams) (sqlc.Dialog, error)
 	ListMessagesByDialog(ctx context.Context, arg sqlc.ListMessagesByDialogParams) ([]sqlc.Message, error)
@@ -129,12 +130,15 @@ type DialogCounts struct {
 	Closed        int `json:"closed"`
 }
 
-// ListDialogsFilter configures GET /api/dialogs filtering.
+// ListDialogsFilter configures GET /api/dialogs filtering and pagination.
 type ListDialogsFilter struct {
 	Channel        string
 	Status         string
 	Query          string
 	RequestedOrgID string
+	Limit          int
+	HasLimit       bool
+	Offset         int
 }
 
 // DialogListResponse is returned by GET /api/dialogs.
@@ -142,6 +146,7 @@ type DialogListResponse struct {
 	Items             []DialogItemDTO `json:"items"`
 	Counts            DialogCounts    `json:"counts"`
 	NeedOperatorCount int             `json:"need_operator_count"`
+	Page              PageMeta        `json:"page"`
 }
 
 // DialogMessagesResponse is returned by GET /api/dialogs/:id/messages.
@@ -240,14 +245,19 @@ func (s *DialogService) ListDialogs(ctx context.Context, p Principal, filter Lis
 	}
 	query := strings.TrimSpace(filter.Query)
 
+	limit, offset, err := NormalizePageParams(filter.Limit, filter.Offset, filter.HasLimit)
+	if err != nil {
+		return DialogListResponse{}, err
+	}
+
 	orgIDs, maskPII, err := s.resolveReadableOrgs(ctx, p, filter.RequestedOrgID)
 	if err != nil {
 		return DialogListResponse{}, err
 	}
 
-	items := make([]DialogItemDTO, 0)
+	var counts DialogCounts
 	for _, orgID := range orgIDs {
-		rows, err := s.store.ListDialogsWithContactFiltered(ctx, sqlc.ListDialogsWithContactFilteredParams{
+		aggRows, err := s.store.AggregateDialogsFiltered(ctx, sqlc.AggregateDialogsFilteredParams{
 			OrganizationID: orgID,
 			Channel:        channel,
 			State:          state,
@@ -255,34 +265,94 @@ func (s *DialogService) ListDialogs(ctx context.Context, p Principal, filter Lis
 			SearchPii:      !maskPII,
 		})
 		if err != nil {
-			return DialogListResponse{}, fmt.Errorf("list dialogs for org %s: %w", orgID, err)
+			return DialogListResponse{}, fmt.Errorf("aggregate dialogs for org %s: %w", orgID, err)
 		}
-		var aliases contactNameAliases
-		if maskPII && len(rows) > 0 {
-			if aliases, err = loadContactNameAliases(ctx, s.store, orgID); err != nil {
-				return DialogListResponse{}, err
+		mergeDialogAggregateRows(&counts, aggRows)
+	}
+
+	multiOrg := len(orgIDs) > 1
+	rowLimit := int32(limit)
+	rowOffset := int32(offset)
+	if multiOrg {
+		rowLimit = MultiOrgFetchLimit(limit, offset)
+		rowOffset = 0
+	}
+
+	items := make([]DialogItemDTO, 0)
+	if offset < counts.Total {
+		for _, orgID := range orgIDs {
+			rows, err := s.store.ListDialogsWithContactFiltered(ctx, sqlc.ListDialogsWithContactFilteredParams{
+				OrganizationID: orgID,
+				Channel:        channel,
+				State:          state,
+				Query:          query,
+				SearchPii:      !maskPII,
+				RowLimit:       rowLimit,
+				RowOffset:      rowOffset,
+			})
+			if err != nil {
+				return DialogListResponse{}, fmt.Errorf("list dialogs for org %s: %w", orgID, err)
+			}
+			var aliases contactNameAliases
+			if maskPII && len(rows) > 0 {
+				if aliases, err = loadContactNameAliases(ctx, s.store, orgID); err != nil {
+					return DialogListResponse{}, err
+				}
+			}
+			for _, row := range rows {
+				dto := mapDialogRowToDTO(dialogRowFields(row), maskPII)
+				if maskPII {
+					dto.LastMessage = aliases.text(row.ContactID, row.ContactPhone, dto.LastMessage)
+					dto.LeadNeed = aliases.text(row.ContactID, row.ContactPhone, dto.LeadNeed)
+				}
+				items = append(items, dto)
 			}
 		}
-		for _, row := range rows {
-			dto := mapDialogRowToDTO(dialogRowFields(row), maskPII)
-			if maskPII {
-				dto.LastMessage = aliases.text(row.ContactID, row.ContactPhone, dto.LastMessage)
-				dto.LeadNeed = aliases.text(row.ContactID, row.ContactPhone, dto.LeadNeed)
+
+		if multiOrg {
+			sort.Slice(items, func(i, j int) bool {
+				if !items[i].LastMessageAt.Equal(items[j].LastMessageAt) {
+					return items[i].LastMessageAt.After(items[j].LastMessageAt)
+				}
+				return items[i].ID > items[j].ID
+			})
+			if offset >= len(items) {
+				items = []DialogItemDTO{}
+			} else {
+				end := offset + limit
+				if end > len(items) {
+					end = len(items)
+				}
+				items = items[offset:end]
 			}
-			items = append(items, dto)
 		}
 	}
 
-	sort.Slice(items, func(i, j int) bool {
-		return items[i].LastMessageAt.After(items[j].LastMessageAt)
-	})
-
-	counts := computeDialogCounts(items)
 	return DialogListResponse{
 		Items:             items,
 		Counts:            counts,
 		NeedOperatorCount: counts.NeedOperator,
+		Page:              BuildPageMeta(limit, offset, counts.Total, len(items)),
 	}, nil
+}
+
+func mergeDialogAggregateRows(counts *DialogCounts, rows []sqlc.AggregateDialogsFilteredRow) {
+	for _, r := range rows {
+		cnt := int(r.DialogCount)
+		counts.Total += cnt
+		switch r.State {
+		case DialogStateBot:
+			counts.Bot += cnt
+		case DialogStateNeedOperator:
+			counts.NeedOperator += cnt
+		case DialogStateNightCallback:
+			counts.NightCallback += cnt
+		case DialogStateClosedByBot:
+			counts.ClosedByBot += cnt
+		case DialogStateClosed:
+			counts.Closed += cnt
+		}
+	}
 }
 
 // GetDialogMessages returns dialog metadata and its ordered message history.
@@ -408,7 +478,11 @@ func (s *DialogService) TakeoverDialog(
 	operatorName := s.resolveOperatorName(ctx, p)
 	reason := strings.TrimSpace(input.Reason)
 	if reason == "" {
-		reason = "Оператор перехватил диалог из CRM"
+		if row.State == DialogStateClosed {
+			reason = "Оператор открыл закрытый диалог из CRM"
+		} else {
+			reason = "Оператор перехватил диалог из CRM"
+		}
 	}
 
 	// Call external omnichannel adapter BEFORE opening a DB transaction.
@@ -461,6 +535,9 @@ func (s *DialogService) TakeoverDialog(
 					"bot_paused":       pauseResp.BotPaused,
 				})
 				body := fmt.Sprintf("Оператор %s перехватил диалог у AI-бота (%s → %s).", operatorName, previousState, DialogStateNeedOperator)
+				if previousState == DialogStateClosed {
+					body = fmt.Sprintf("Оператор %s открыл закрытый диалог заново (%s → %s).", operatorName, previousState, DialogStateNeedOperator)
+				}
 				if _, err := tx.CreateLeadEvent(ctx, sqlc.CreateLeadEventParams{
 					ID:             row.LeadID,
 					OrganizationID: p.OrganizationID,

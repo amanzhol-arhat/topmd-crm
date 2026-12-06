@@ -54,6 +54,11 @@ import {
   formatKZT,
   getAlmatyDateString,
 } from "@/lib/format";
+import {
+  formatRevealCountdown,
+  getRevealedContact,
+  saveRevealedContact,
+} from "@/lib/piiRevealCache";
 import { buildPath, navigate } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import {
@@ -185,6 +190,7 @@ export function LeadDrawer({
   const [revealReason, setRevealReason] = useState("");
   const [revealedContact, setRevealedContact] = useState<ContactDTO | null>(null);
   const [revealAuditInfo, setRevealAuditInfo] = useState<string | null>(null);
+  const [revealRemainingSec, setRevealRemainingSec] = useState<number | null>(null);
   const [revealError, setRevealError] = useState<string | null>(null);
 
   const canEdit =
@@ -228,6 +234,7 @@ export function LeadDrawer({
     setRevealReason("");
     setRevealedContact(null);
     setRevealAuditInfo(null);
+    setRevealRemainingSec(null);
     setRevealError(null);
 
     setNotFound(false);
@@ -236,6 +243,18 @@ export function LeadDrawer({
       setLead(detail);
       setEditNeed(detail.need);
       setEditAmount(String(detail.amount_kzt ?? 0));
+      if (canRevealPII) {
+        const cached = getRevealedContact(
+          user.id,
+          detail.organization_id,
+          detail.contact.id,
+        );
+        if (cached) {
+          setRevealedContact(cached.contact);
+          setRevealAuditInfo(cached.auditInfo);
+          setRevealRemainingSec(cached.remainingSec);
+        }
+      }
     } catch (err) {
       // A deep link to a lead of another clinic or a non-existent code is a 404
       // (tenant isolation on the backend); a malformed reference is a 400.
@@ -251,7 +270,28 @@ export function LeadDrawer({
     } finally {
       setLoading(false);
     }
-  }, [organizationId]);
+  }, [organizationId, canRevealPII, user.id]);
+
+  // Live 15-minute countdown timer for PII reveal (CRM-23).
+  useEffect(() => {
+    if (!canRevealPII || !lead || !revealedContact) return;
+    const syncTimer = () => {
+      const cached = getRevealedContact(
+        user.id,
+        lead.organization_id,
+        lead.contact.id,
+      );
+      if (!cached) {
+        setRevealedContact(null);
+        setRevealAuditInfo(null);
+        setRevealRemainingSec(null);
+        return;
+      }
+      setRevealRemainingSec(cached.remainingSec);
+    };
+    const id = window.setInterval(syncTimer, 1000);
+    return () => window.clearInterval(id);
+  }, [canRevealPII, lead, revealedContact, user.id]);
 
   useEffect(() => {
     if (!leadId) {
@@ -697,9 +737,12 @@ export function LeadDrawer({
         revealReason.trim(),
         lead.organization_id,
       );
+      const auditInfo = `Зафиксировано в журнале доступа (${result.audit_log.action}, ${formatDateTime(result.audit_log.created_at)})`;
+      const saved = saveRevealedContact(user.id, result.contact, auditInfo);
       setRevealedContact(result.contact);
-      setRevealAuditInfo(
-        `Зафиксировано в audit_logs (${result.audit_log.action}, ${formatDateTime(result.audit_log.created_at)})`,
+      setRevealAuditInfo(auditInfo);
+      setRevealRemainingSec(
+        Math.ceil(Math.max(0, saved.expiresAt - Date.now()) / 1000),
       );
       setRevealOpen(false);
       setRevealReason("");
@@ -1396,8 +1439,16 @@ export function LeadDrawer({
                   <div className="mt-4 border-t border-divider pt-3">
                     {revealedContact ? (
                       <div className="rounded-md border border-success-border bg-success-bg px-3 py-2 text-xs text-success-strong">
-                        <div className="font-semibold">
-                          PII раскрыто для этой сессии
+                        <div className="flex items-center justify-between gap-2 font-semibold">
+                          <span>PII раскрыто для этой сессии</span>
+                          {revealRemainingSec !== null && (
+                            <span
+                              data-testid="pii-reveal-timer"
+                              className="rounded-full bg-surface/80 px-2 py-0.5 font-mono text-[11px] font-medium text-success-strong tabular-nums"
+                            >
+                              Скроется через {formatRevealCountdown(revealRemainingSec)}
+                            </span>
+                          )}
                         </div>
                         {revealAuditInfo && (
                           <div className="mt-0.5 text-[11px]">
@@ -1439,7 +1490,7 @@ export function LeadDrawer({
                               htmlFor="pii-reveal-reason"
                               className="block text-xs font-medium text-body"
                             >
-                              Причина раскрытия (пишется в audit_logs) *
+                              Причина раскрытия (записывается в журнал доступа) *
                             </label>
                             <Input
                               id="pii-reveal-reason"

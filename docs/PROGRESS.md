@@ -2,6 +2,21 @@
 
 > После завершения каждого тикета дописывайте короткую запись сверху: дата, тикет, что сделано и какие файлы затронуты (см. `AGENTS.md`).
 
+## 2026-12-06 — CRM-23 (TOP-27): Поиск в разделе, серверная пагинация, русские тексты ошибок и полировка
+- **Backend — серверная пагинация, сортировка и список клиник (`backend/internal/db/queries/{leads,dialogs,tasks}.sql` → `sqlc/`, `backend/internal/service/{pagination,leads,dialogs,tasks,auth}.go`, `backend/internal/http/{pagination,leads,dialogs,tasks,leads}.go`):**
+  - Единый контракт пагинации `?limit=50&offset=0` (`1..200`, некорректные параметры → `400`) и метаданные `page: {limit, offset, total, has_more}` в `GET /api/leads`, `GET /api/dialogs` и `GET /api/tasks`.
+  - Сводные счётчики (`AggregateLeadsFiltered`, `AggregateDialogsFiltered`, `SummarizeTasksByOrgAndScopes`, `CountTasksFiltered`) считаются в SQL по всей отфильтрованной выборке (строго с фильтром по `organization_id`) без выгрузки тысяч строк в память; для `GET /api/leads` добавлена серверная сортировка `?sort=new|old|updated|amount|callback`, а для `GET /api/tasks` — серверные фильтры `?status=open|done|all&assignee=me|none|<uuid>&q=`.
+  - В `UserProfile` (`/api/auth/login`, `/api/auth/me`) добавлен массив `accessible_organizations` (для `topmd_support` — все клиники с `support_access = true`, включая «Рахат» и NDDA).
+  - Повторное открытие закрытого диалога (`POST /api/dialogs/{id}/takeover` из `closed`) пишет в `lead_events` корректную формулировку «открыл закрытый диалог заново».
+- **Frontend — поиск в разделе, «Показать ещё», перевод ошибок и полировка (`frontend/src/lib/{api,piiRevealCache}.ts`, `AppShell.tsx`, `App.tsx`, `LeadsPage.tsx`, `LeadDrawer.tsx`, `DialogsPage.tsx`, `TasksPage.tsx`, `ContactsPage.tsx`, `ContactCard.tsx`, `StaffPage.tsx`, `PlaceholderSection.tsx`):**
+  - **Поиск в текущем разделе:** ввод текста в шапке больше не перебрасывает принудительно в «Заявки» (и не уводит `topmd_team` на экран «недоступно для роли»); каждый раздел фильтруется на месте со своей подсказкой, а под строкой поиска доступен выпадающий переход в другие доступные роли разделы.
+  - **Русские тексты ошибок (`localizeApiErrorMessage` в `lib/api.ts`):** сырые английские ответы сервера (`forbidden`, `not found`, `bad request`, `unauthorized`, сетевые сбои и коды ошибок) переводятся на понятный русский язык, а исходный английский текст остаётся только в `ApiError.rawDetail`; русские доменные сообщения сохраняются как есть.
+  - **Пагинация в UI:** списки «Заявок», «Диалогов» и «Задач» подгружаются порциями с кнопкой «Показать ещё» и счётчиком «Показано X из Y».
+  - **Полировка аудита:** для закрытых диалогов кнопка и подсказка заменены на «Открыть снова» (вместо «Взять диалог у бота»); в композер диалогов добавлены шаблоны быстрых ответов для операторов; фильтр клиник поддержки строится из `accessible_organizations` (`rakhat` + `ndda`); раскрытый поддержкой номер удерживается в памяти 15 минут с живым таймером обратного отсчёта (`Скроется через MM:SS`) без повторного запроса причины и лишних записей в `audit_logs` (очищается при выходе/401); с заглушек `PlaceholderSection` убран технический жаргон (`CRM-8`, названия таблиц БД, `scope = ...`).
+- **Тесты и документация:**
+  - Новые тесты: `backend/internal/http/crm23_pagination_test.go`, `frontend/src/crm23.test.tsx`; обновлены моки сторов и `docs/CONTRACTS.md`, `docs/PROGRESS.md`.
+  - Схема БД не менялась (миграция не требуется). `make check` и `npm run build` — `0` ошибок, `0` вбитых hex-цветов.
+
 ## 2026-12-06 — CRM-19 (TOP-23): Работа оператора с заявками — ответственный, перезвон, комментарии, фильтры
 - **Схема БД (`backend/migrations/20261206170000_lead_callback_refusal.sql`, `docs/DB_SCHEMA.sql`):** в `leads` добавлены `callback_at TIMESTAMPTZ` и `refusal_reason` (`CHECK spam|duplicate|changed_mind|other`), индекс `idx_leads_org_assignee`.
 - **SQL / sqlc (`backend/internal/db/queries/{leads,users,dialogs,tasks}.sql`):**

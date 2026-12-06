@@ -17,11 +17,13 @@ import {
   fetchMe,
   fetchNeedOperatorDialogsCount,
   listLeads,
-  listTasks,
+  listTasksPage,
   logout,
   setUnauthorizedHandler,
 } from "@/lib/api";
+import { countOverdueTasks } from "@/components/tasks/taskUtils";
 import { useNotificationReadState } from "@/lib/notificationReadState";
+import { clearRevealedContacts } from "@/lib/piiRevealCache";
 import { subscribeRealtimeEvents } from "@/lib/realtime";
 import { buildPath, isSafeInternalPath, useAppRouter } from "@/lib/router";
 import {
@@ -146,7 +148,9 @@ export function App() {
 
     const [leadsRes, tasksRes, dialogsCount] = await Promise.allSettled([
       currentUser.role !== "topmd_team" ? listLeads() : Promise.resolve(null),
-      currentUser.role !== "topmd_support" ? listTasks() : Promise.resolve([]),
+      currentUser.role !== "topmd_support"
+        ? listTasksPage()
+        : Promise.resolve(null),
       fetchNeedOperatorDialogsCount(),
     ]);
 
@@ -156,13 +160,10 @@ export function App() {
         : 0;
 
     const overdueTasks =
-      tasksRes.status === "fulfilled"
-        ? tasksRes.value.filter(
-            (t) =>
-              !t.is_done &&
-              Boolean(t.due_at) &&
-              new Date(t.due_at as string).getTime() < nowMs,
-          ).length
+      tasksRes.status === "fulfilled" && tasksRes.value
+        ? (tasksRes.value.overdue_count ??
+          tasksRes.value.counts?.overdue ??
+          countOverdueTasks(tasksRes.value.items, nowMs))
         : 0;
 
     const needOperatorDialogs =
@@ -272,6 +273,7 @@ export function App() {
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
+      clearRevealedContacts();
       setUser(null);
       setBadges(EMPTY_BADGES);
       setBadgesLoaded(false);
@@ -295,6 +297,7 @@ export function App() {
     } catch {
       // Clear local session state even if logout request fails.
     } finally {
+      clearRevealedContacts();
       setUser(null);
       setBadges(EMPTY_BADGES);
       setBadgesLoaded(false);
@@ -462,7 +465,7 @@ export function App() {
       ) : section === "analytics" ? (
         <AnalyticsPage user={user} realtimeTick={realtimeTick} />
       ) : section === "staff" ? (
-        <StaffPage user={user} />
+        <StaffPage user={user} searchQuery={searchQuery} />
       ) : (
         <PlaceholderSection
           section={section}

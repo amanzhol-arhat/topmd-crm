@@ -11,6 +11,73 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const aggregateDialogsFiltered = `-- name: AggregateDialogsFiltered :many
+SELECT d.state,
+       COUNT(*)::bigint AS dialog_count
+FROM dialogs d
+JOIN contacts c ON c.id = d.contact_id AND c.organization_id = d.organization_id
+LEFT JOIN leads l ON l.id = d.lead_id AND l.organization_id = d.organization_id
+WHERE d.organization_id = $1
+  AND ($2::text = '' OR d.channel = $2::text)
+  AND ($3::text = '' OR d.state = $3::text)
+  AND (
+      $4::text = ''
+      OR COALESCE(l.code, '') ILIKE '%' || $4::text || '%'
+      OR COALESCE(l.need, '') ILIKE '%' || $4::text || '%'
+      OR (
+          $5::boolean
+          AND (
+              d.last_message ILIKE '%' || $4::text || '%'
+              OR d.external_chat_id ILIKE '%' || $4::text || '%'
+              OR c.display_name ILIKE '%' || $4::text || '%'
+              OR COALESCE(c.phone, '') ILIKE '%' || $4::text || '%'
+              OR COALESCE(c.ig_username, '') ILIKE '%' || $4::text || '%'
+          )
+      )
+  )
+GROUP BY d.state
+`
+
+type AggregateDialogsFilteredParams struct {
+	OrganizationID string `json:"organization_id"`
+	Channel        string `json:"channel"`
+	State          string `json:"state"`
+	Query          string `json:"query"`
+	SearchPii      bool   `json:"search_pii"`
+}
+
+type AggregateDialogsFilteredRow struct {
+	State       string `json:"state"`
+	DialogCount int64  `json:"dialog_count"`
+}
+
+// CRM-23: счётчики по статусам диалогов для тех же фильтров, но по всей выборке (без пагинации).
+func (q *Queries) AggregateDialogsFiltered(ctx context.Context, arg AggregateDialogsFilteredParams) ([]AggregateDialogsFilteredRow, error) {
+	rows, err := q.db.Query(ctx, aggregateDialogsFiltered,
+		arg.OrganizationID,
+		arg.Channel,
+		arg.State,
+		arg.Query,
+		arg.SearchPii,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AggregateDialogsFilteredRow{}
+	for rows.Next() {
+		var i AggregateDialogsFilteredRow
+		if err := rows.Scan(&i.State, &i.DialogCount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createDialog = `-- name: CreateDialog :one
 INSERT INTO dialogs (organization_id, contact_id, lead_id, channel, external_chat_id, state, last_message, last_message_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -311,7 +378,8 @@ WHERE d.organization_id = $1
           )
       )
   )
-ORDER BY d.last_message_at DESC
+ORDER BY d.last_message_at DESC, d.id DESC
+LIMIT $7::integer OFFSET $6::integer
 `
 
 type ListDialogsWithContactFilteredParams struct {
@@ -320,6 +388,8 @@ type ListDialogsWithContactFilteredParams struct {
 	State          string `json:"state"`
 	Query          string `json:"query"`
 	SearchPii      bool   `json:"search_pii"`
+	RowOffset      int32  `json:"row_offset"`
+	RowLimit       int32  `json:"row_limit"`
 }
 
 type ListDialogsWithContactFilteredRow struct {
@@ -350,6 +420,8 @@ func (q *Queries) ListDialogsWithContactFiltered(ctx context.Context, arg ListDi
 		arg.State,
 		arg.Query,
 		arg.SearchPii,
+		arg.RowOffset,
+		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err

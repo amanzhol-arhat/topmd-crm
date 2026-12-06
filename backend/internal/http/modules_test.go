@@ -40,16 +40,122 @@ func taskToRefsRow(t sqlc.Task) sqlc.GetTaskWithRefsByIDAndScopesRow {
 	}
 }
 
-func (s *fakeSecurityStore) ListTasksWithRefsByOrgAndScopes(_ context.Context, arg sqlc.ListTasksWithRefsByOrgAndScopesParams) ([]sqlc.ListTasksWithRefsByOrgAndScopesRow, error) {
+func (s *fakeSecurityStore) ListTasksWithRefsFiltered(_ context.Context, arg sqlc.ListTasksWithRefsFilteredParams) ([]sqlc.ListTasksWithRefsFilteredRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]sqlc.ListTasksWithRefsByOrgAndScopesRow, 0)
-	for _, task := range s.tasks {
-		if task.OrganizationID == arg.OrganizationID && slices.Contains(arg.Scopes, task.Scope) {
-			out = append(out, sqlc.ListTasksWithRefsByOrgAndScopesRow(taskToRefsRow(task)))
+	out := s.filterTaskRowsLocked(arg.OrganizationID, arg.Scopes, arg.StatusFilter, arg.AssigneeFilter, arg.AssigneeLabelFallback, arg.Query)
+	if arg.RowOffset > 0 {
+		if int(arg.RowOffset) >= len(out) {
+			return []sqlc.ListTasksWithRefsFilteredRow{}, nil
 		}
+		out = out[arg.RowOffset:]
+	}
+	if arg.RowLimit > 0 && int(arg.RowLimit) < len(out) {
+		out = out[:arg.RowLimit]
 	}
 	return out, nil
+}
+
+func (s *fakeSecurityStore) CountTasksFiltered(_ context.Context, arg sqlc.CountTasksFilteredParams) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.filterTaskRowsLocked(arg.OrganizationID, arg.Scopes, arg.StatusFilter, arg.AssigneeFilter, arg.AssigneeLabelFallback, arg.Query)
+	return int64(len(out)), nil
+}
+
+func (s *fakeSecurityStore) SummarizeTasksByOrgAndScopes(_ context.Context, arg sqlc.SummarizeTasksByOrgAndScopesParams) (sqlc.SummarizeTasksByOrgAndScopesRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var res sqlc.SummarizeTasksByOrgAndScopesRow
+	for _, task := range s.tasks {
+		if task.OrganizationID != arg.OrganizationID || !slices.Contains(arg.Scopes, task.Scope) {
+			continue
+		}
+		res.TotalCount++
+		if task.IsDone {
+			res.DoneCount++
+			continue
+		}
+		res.OpenCount++
+		isMine := (arg.MyUserID != "" && task.AssigneeID.Valid && service.FormatUUID(task.AssigneeID) == arg.MyUserID) ||
+			(arg.MyFullName != "" && !task.AssigneeID.Valid && strings.TrimSpace(task.AssigneeLabel) == strings.TrimSpace(arg.MyFullName))
+		if isMine {
+			res.MyOpenCount++
+		}
+		if task.DueAt.Valid && arg.NowAt.Valid && task.DueAt.Time.Before(arg.NowAt.Time) {
+			res.OverdueCount++
+		}
+	}
+	return res, nil
+}
+
+func (s *fakeSecurityStore) filterTaskRowsLocked(
+	orgID string,
+	scopes []string,
+	statusFilter, assigneeFilter, assigneeLabelFallback, query string,
+) []sqlc.ListTasksWithRefsFilteredRow {
+	q := strings.ToLower(strings.TrimSpace(query))
+	out := make([]sqlc.ListTasksWithRefsFilteredRow, 0)
+	for _, task := range s.tasks {
+		if task.OrganizationID != orgID || !slices.Contains(scopes, task.Scope) {
+			continue
+		}
+		if statusFilter == "open" && task.IsDone {
+			continue
+		}
+		if statusFilter == "done" && !task.IsDone {
+			continue
+		}
+		switch assigneeFilter {
+		case "":
+		case "none":
+			if task.AssigneeID.Valid {
+				continue
+			}
+		default:
+			matchedID := task.AssigneeID.Valid && service.FormatUUID(task.AssigneeID) == assigneeFilter
+			matchedLabel := assigneeLabelFallback != "" && !task.AssigneeID.Valid && strings.TrimSpace(task.AssigneeLabel) == strings.TrimSpace(assigneeLabelFallback)
+			if !matchedID && !matchedLabel {
+				continue
+			}
+		}
+		ref := taskToRefsRow(task)
+		if q != "" {
+			hay := strings.ToLower(ref.Title + " " + ref.ProjectName + " " + ref.LeadCode + " " + ref.AssigneeLabel)
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		out = append(out, sqlc.ListTasksWithRefsFilteredRow(ref))
+	}
+	slices.SortFunc(out, func(a, b sqlc.ListTasksWithRefsFilteredRow) int {
+		if a.IsDone != b.IsDone {
+			if !a.IsDone {
+				return -1
+			}
+			return 1
+		}
+		if a.DueAt.Valid != b.DueAt.Valid {
+			if a.DueAt.Valid {
+				return -1
+			}
+			return 1
+		}
+		if a.DueAt.Valid && b.DueAt.Valid && !a.DueAt.Time.Equal(b.DueAt.Time) {
+			if a.DueAt.Time.Before(b.DueAt.Time) {
+				return -1
+			}
+			return 1
+		}
+		if !a.CreatedAt.Time.Equal(b.CreatedAt.Time) {
+			if a.CreatedAt.Time.After(b.CreatedAt.Time) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(service.FormatUUID(b.ID), service.FormatUUID(a.ID))
+	})
+	return out
 }
 
 func (s *fakeSecurityStore) GetTaskWithRefsByIDAndScopes(_ context.Context, arg sqlc.GetTaskWithRefsByIDAndScopesParams) (sqlc.GetTaskWithRefsByIDAndScopesRow, error) {

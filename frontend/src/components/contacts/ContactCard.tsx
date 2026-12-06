@@ -19,6 +19,11 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { ApiError, getContact, revealContactPII, updateContact } from "@/lib/api";
 import { displayOrDash, formatDateTime, formatKZT } from "@/lib/format";
+import {
+  formatRevealCountdown,
+  getRevealedContact,
+  saveRevealedContact,
+} from "@/lib/piiRevealCache";
 import { buildPath, useAppRouter } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import {
@@ -78,6 +83,7 @@ export function ContactCard({
   const [revealError, setRevealError] = useState<string | null>(null);
   const [revealed, setRevealed] = useState<ContactDTO | null>(null);
   const [revealInfo, setRevealInfo] = useState<string | null>(null);
+  const [revealRemainingSec, setRevealRemainingSec] = useState<number | null>(null);
 
   const requestSeq = useRef(0);
 
@@ -89,6 +95,18 @@ export function ContactCard({
       const data = await getContact(contactId, organizationId);
       if (seq !== requestSeq.current) return;
       setContact(data);
+      if (isSupport) {
+        const cached = getRevealedContact(user.id, data.organization_id, data.id);
+        if (cached) {
+          setRevealed(cached.contact);
+          setRevealInfo(cached.auditInfo);
+          setRevealRemainingSec(cached.remainingSec);
+        } else {
+          setRevealed(null);
+          setRevealInfo(null);
+          setRevealRemainingSec(null);
+        }
+      }
     } catch (err) {
       if (seq !== requestSeq.current) return;
       if (err instanceof ApiError && (err.status === 404 || err.status === 400)) {
@@ -101,7 +119,27 @@ export function ContactCard({
     } finally {
       if (seq === requestSeq.current) setLoading(false);
     }
-  }, [contactId, organizationId]);
+  }, [contactId, organizationId, isSupport, user.id]);
+
+  useEffect(() => {
+    if (!isSupport || !contact || !revealed) return;
+    const syncTimer = () => {
+      const cached = getRevealedContact(
+        user.id,
+        contact.organization_id,
+        contact.id,
+      );
+      if (!cached) {
+        setRevealed(null);
+        setRevealInfo(null);
+        setRevealRemainingSec(null);
+        return;
+      }
+      setRevealRemainingSec(cached.remainingSec);
+    };
+    const id = window.setInterval(syncTimer, 1000);
+    return () => window.clearInterval(id);
+  }, [isSupport, contact, revealed, user.id]);
 
   useEffect(() => {
     if (editing) return;
@@ -173,9 +211,12 @@ export function ContactCard({
         revealReason.trim(),
         contact.organization_id,
       );
+      const auditInfo = `Зафиксировано в журнале доступа (${result.audit_log.action}, ${formatDateTime(result.audit_log.created_at)})`;
+      const saved = saveRevealedContact(user.id, result.contact, auditInfo);
       setRevealed(result.contact);
-      setRevealInfo(
-        `Зафиксировано в audit_logs (${result.audit_log.action}, ${formatDateTime(result.audit_log.created_at)})`,
+      setRevealInfo(auditInfo);
+      setRevealRemainingSec(
+        Math.ceil(Math.max(0, saved.expiresAt - Date.now()) / 1000),
       );
       setRevealOpen(false);
       setRevealReason("");
@@ -412,7 +453,17 @@ export function ContactCard({
             <div className="mt-4 border-t border-divider pt-3">
               {revealed ? (
                 <div className="rounded-md border border-success-border bg-success-bg px-3 py-2 text-xs text-success-strong">
-                  <div className="font-semibold">PII раскрыто для этой сессии</div>
+                  <div className="flex items-center justify-between gap-2 font-semibold">
+                    <span>PII раскрыто для этой сессии</span>
+                    {revealRemainingSec !== null && (
+                      <span
+                        data-testid="contact-pii-reveal-timer"
+                        className="rounded-full bg-surface/80 px-2 py-0.5 font-mono text-[11px] font-medium text-success-strong tabular-nums"
+                      >
+                        Скроется через {formatRevealCountdown(revealRemainingSec)}
+                      </span>
+                    )}
+                  </div>
                   {revealInfo && <div className="mt-0.5 text-[11px]">{revealInfo}</div>}
                 </div>
               ) : contact.pii_masked ? (
@@ -438,7 +489,7 @@ export function ContactCard({
                         <div className="text-xs text-danger-strong">{revealError}</div>
                       )}
                       <label htmlFor="contact-reveal-reason" className="block text-xs font-medium text-body">
-                        Причина раскрытия (пишется в audit_logs) *
+                        Причина раскрытия (записывается в журнал доступа) *
                       </label>
                       <Input
                         id="contact-reveal-reason"

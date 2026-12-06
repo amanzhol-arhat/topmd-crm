@@ -35,7 +35,7 @@
 | `GET` | `/api/health` | public | Алиас `/healthz` под префиксом `/api` | implemented (CRM-1) |
 | `POST` | `/api/auth/login` | public | Проверка `email`/`password` (`bcrypt`), установка HttpOnly cookie `topmd_session` (HS256 JWT), возврат `{"user": {...}}` без `password_hash` | implemented (CRM-3) |
 | `POST` | `/api/auth/logout` | public | Сброс HttpOnly cookie `topmd_session` (`MaxAge=-1`) | implemented (CRM-3) |
-| `GET` | `/api/auth/me` | any authenticated | Текущий профиль пользователя и организации из БД (`is_active`, `role` и `token_version` проверяются на каждый запрос) | implemented (CRM-3, CRM-18) |
+| `GET` | `/api/auth/me` | any authenticated | Текущий профиль пользователя и организации из БД (`is_active`, `role` и `token_version` проверяются на каждый запрос) + `accessible_organizations` (для фильтра клиник у `topmd_support` / `topmd_team`) | implemented (CRM-3, CRM-18, CRM-23) |
 | `POST` | `/api/auth/password` | any authenticated | Смена собственного пароля (`current_password`, `new_password` >= 8 символов): обновляет `password_hash`, сбрасывает `must_change_password`, инкрементирует `token_version` (инвалидируя остальные сессии), пишет `audit_logs` (`auth.change_password`) и перевыпускает cookie `topmd_session` | implemented (CRM-18) |
 | `GET` | `/api/auth/action-token` | public | Проверка одноразового токена приглашения/сброса пароля (`?token=...`, поиск по SHA-256 хешу в `user_action_tokens`) без его расходования; возвращает `purpose`, `email`, `full_name`, `organization_name`, `expires_at` (`410 Gone` при просроченном/использованном токене) | implemented (CRM-18) |
 | `POST` | `/api/auth/setup-password` | public | Завершение приглашения или сброса пароля по одноразовой ссылке (`{"token", "new_password"}`): атомарно погашает токен, обновляет пароль, инкрементирует `token_version`, пишет `audit_logs` и выдаёт HttpOnly cookie `topmd_session` | implemented (CRM-18) |
@@ -47,7 +47,7 @@
 | `GET` | `/api/contacts/{id}` | `clinic_operator`, `clinic_admin`, `topmd_support` | Карточка пациента: контакт + все заявки, диалоги, записи в 1С и история исправлений (`404` для чужой клиники; PII Masking для `topmd_support`) | implemented (CRM-3, CRM-17) |
 | `PATCH` | `/api/contacts/{id}` | `clinic_operator`, `clinic_admin` | Исправление имени, телефона, Instagram, языка, филиала; запись в `contact_events` и `audit_logs` (`contact.update`) | implemented (CRM-17) |
 | `POST` | `/api/contacts/{id}/reveal` | `topmd_support` | Раскрытие полного ФИО/телефона с обязательным `reason` и синхронной записью в `audit_logs` (`action = 'pii.reveal_phone'`) | implemented (CRM-3) |
-| `GET` | `/api/tasks` | `clinic_operator`, `clinic_admin`, `topmd_team` | Список задач с `project_name` и `lead_code`: клиники видят строго `scope = 'clinic'` своей `organization_id`; `topmd_team` — только `scope = 'internal'` (всех организаций, опц. `?organization_id=`) | implemented (CRM-3, CRM-9) |
+| `GET` | `/api/tasks` | `clinic_operator`, `clinic_admin`, `topmd_team` | Список задач с серверной фильтрацией (`?status=all\|open\|done&assignee=me\|none\|<uuid>&q=`) и пагинацией (`?limit=50&offset=0`, макс. `200`), сводкой `counts` (`total`, `open`, `done`, `my_open`, `overdue`), `overdue_count` и `page`; клиники видят строго `scope = 'clinic'` своей `organization_id`; `topmd_team` — только `scope = 'internal'` (всех организаций, опц. `?organization_id=`) | implemented (CRM-3, CRM-9, CRM-23) |
 | `GET` | `/api/tasks/{id}` | `clinic_operator`, `clinic_admin`, `topmd_team` | Задача по ID с проверкой `organization_id` и `scope` (`404` при попытке клиники прочитать `internal` или чужую клинику, а `topmd_team` — задачу `clinic`) | implemented (CRM-3, CRM-9) |
 | `POST` | `/api/tasks` | `clinic_operator`, `clinic_admin`, `topmd_team` | Создание задачи: клиники — только `scope = 'clinic'` в своей организации (`internal` → `403`); `topmd_team` — только `scope = 'internal'` (`clinic` → `403`), `organization_id` из тела валидируется | implemented (CRM-9) |
 | `PATCH` | `/api/tasks/{id}` | `clinic_operator`, `clinic_admin`, `topmd_team` | Частичное обновление `title`, `project_id`, `assignee_id`/`assignee_label`, `due_at` (`null` — снять срок), `is_done`; `scope`, `organization_id`, `lead_id` неизменяемы | implemented (CRM-9) |
@@ -58,7 +58,7 @@
 | `PATCH` | `/api/projects/{id}` | `topmd_team` | Частичное обновление `name`, `channel`, `state`, `tags`, `current_status`, `next_step` | implemented (CRM-9) |
 | `GET` | `/api/analytics/summary` | `clinic_operator`, `clinic_admin`, `topmd_team`, `topmd_support` | KPI «Аналитики» (без PII): клиники — своя организация; `topmd_team` — все (опц. `?organization_id=`); `topmd_support` — только `support_access = true` | implemented (CRM-9) |
 | `GET` | `/api/audit-logs` | `clinic_admin` | Просмотр последних записей `audit_logs` строго по своей `organization_id` (опц. `?limit=50`, макс. `200`) | implemented (CRM-3) |
-| `GET` | `/api/leads` | `clinic_operator`, `clinic_admin`, `topmd_support` | Список заявок с фильтрами `?channel=all\|voice\|wa\|ig&status=&q=&assignee=me\|none\|<user_id>` и агрегатами (`total_count`, `in_work_count`, `in_work_amount_kzt`, `by_status`); для `topmd_support` — PII Masking и только клиники с `support_access = true` | implemented (CRM-4, CRM-19) |
+| `GET` | `/api/leads` | `clinic_operator`, `clinic_admin`, `topmd_support` | Список заявок с фильтрами `?channel=all\|voice\|wa\|ig&status=&q=&assignee=me\|none\|<user_id>`, серверной сортировкой `?sort=new\|old\|updated\|amount\|callback`, пагинацией `?limit=50&offset=0` (макс. `200`), полными агрегатами (`total_count`, `in_work_count`, `in_work_amount_kzt`, `by_status`) и `page` (`limit`, `offset`, `total`, `has_more`); для `topmd_support` — PII Masking и только клиники с `support_access = true` | implemented (CRM-4, CRM-19, CRM-23) |
 | `GET` | `/api/leads/{id}` | `clinic_operator`, `clinic_admin`, `topmd_support` | Детальная карточка заявки с `contact`, `ai_summary` и отсортированным массивом `timeline` (`lead_events`). `{id}` — UUID **или код заявки** (`L-1041`, регистр не важен) для ссылок `/leads/:code`; код ищется только в своей клинике (для поддержки — в клиниках с `support_access`), чужой/несуществующий → `404` | implemented (CRM-4, CRM-25) |
 | `POST` | `/api/leads` | `clinic_operator`, `clinic_admin` | Создание ручной заявки (`lead_type = 'Вручную'`, автокод `L-XXXX`, upsert контакта) с автосклейкой повторов того же контакта за 1 час в активную заявку (`new`/`work`/`cb`) внутри `pgx.Tx` | implemented (CRM-4) |
 | `PATCH` | `/api/leads/{id}` | `clinic_operator`, `clinic_admin` | Частичное обновление этапа (`new\|work\|cb\|done\|nocall\|ref`), суммы `amount_kzt`, ответственного (только **активный сотрудник клиники** той же `organization_id`), причины отказа `refusal_reason` (только в этапе `ref`), запроса `need`, `ai_summary`, `external_ref` + запись в `lead_events` (с именами «было → стало») в `pgx.Tx` | implemented (CRM-4, CRM-19) |
@@ -77,7 +77,7 @@
 | `POST` | `/api/webhooks/binotel` | `X-Webhook-Secret` | Приём события исходящего звонка оператора из `Binotel` (запись `Сверка с Binotel` в `lead_events` строго в рамках `organization_id` + SSE `lead.updated`) | implemented (CRM-7) |
 | `GET` | `/api/events/stream` | `clinic_operator`, `clinic_admin`, `topmd_support` | Server-Sent Events (SSE) поток из Valkey Pub/Sub с изоляцией по каналу `org:<organization_id>:events` (для `topmd_support` — только `support_access = true` и строго PII Masking) | implemented (CRM-7) |
 | `POST` | `/api/dev/simulate-webhook` | fixtures-only | Демо-симулятор входящего вебхука (`omnichannel` / `voice` / `binotel`), доступен **только** при `CRM_SOURCE=fixtures` (в `http` возвращает `404`) | implemented (CRM-7) |
-| `GET` | `/api/dialogs` | `clinic_operator`, `clinic_admin`, `topmd_support` | Список диалогов (Открытые линии) с фильтрами `?channel=all\|voice\|wa\|ig&status=&q=`, счётчиками `counts` и `need_operator_count`; для `topmd_support` — PII Masking и только клиники с `support_access = true` | implemented (CRM-8) |
+| `GET` | `/api/dialogs` | `clinic_operator`, `clinic_admin`, `topmd_support` | Список диалогов (Открытые линии) с фильтрами `?channel=all\|voice\|wa\|ig&status=&q=`, пагинацией `?limit=50&offset=0` (макс. `200`), полными счётчиками `counts`, `need_operator_count` и `page`; для `topmd_support` — PII Masking и только клиники с `support_access = true` | implemented (CRM-8, CRM-23) |
 | `GET` | `/api/dialogs/{id}/messages` | `clinic_operator`, `clinic_admin`, `topmd_support` | Детали диалога и история сообщений (`messages` по `created_at ASC`); `404` для чужой клиники; PII Masking для `topmd_support` | implemented (CRM-8) |
 | `POST` | `/api/dialogs/{id}/takeover` | `clinic_operator`, `clinic_admin` | Перехват диалога у AI-бота: вызывает `OmnichannelClient.PauseBot`, переводит статус в `need_operator`, пишет событие `Перехват диалога у бота` в `lead_events` (в `pgx.Tx`) и шлёт SSE `dialog.state_changed` (+ `lead.updated`) | implemented (CRM-8) |
 | `POST` | `/api/dialogs/{id}/messages` | `clinic_operator`, `clinic_admin` | Отправка ответа оператора через `OmnichannelClient.SendMessage`, сохранение в `messages` (`sender_type = 'operator'`), обновление `last_message`/`last_message_at` и SSE `dialog.message` (`409` если диалог `closed`) | implemented (CRM-8) |
@@ -99,7 +99,10 @@
         "full_name": "Оператор 1 (Айгерим)",
         "role": "clinic_operator",
         "pii_masked": false,
-        "must_change_password": false
+        "must_change_password": false,
+        "accessible_organizations": [
+          { "id": "rakhat", "name": "Клиника «Рахат»" }
+        ]
       }
     }
     ```
@@ -165,9 +168,10 @@
 
 ### 2.3. Контракт Leads API (`/api/leads/*`)
 
-- **`GET /api/leads?channel=all|voice|wa|ig&status=&q=`**
+- **`GET /api/leads?channel=all|voice|wa|ig&status=&q=&assignee=&sort=new|old|updated|amount|callback&limit=50&offset=0`**
   - Для `clinic_operator` / `clinic_admin` параметр `organization_id` игнорируется, поиск `q` идёт по `code`, `need`, `ai_summary`, `contact.display_name`, `contact.phone`, `contact.ig_username`.
   - Для `topmd_support` допускается `?organization_id=<org>` (только с `support_access = true`, иначе `403`), контакты возвращаются в режиме PII Masking (`pii_masked: true`), а поиск `q` ограничен не-PII полями (`code`, `need`, `ai_summary`).
+  - Пагинация: `limit` по умолчанию `50` (`1..200`), `offset >= 0` (по умолчанию `0`); `aggregates` считаются в SQL по всей отфильтрованной выборке независимо от текущей страницы.
   - Response `200 OK`:
     ```json
     {
@@ -212,10 +216,16 @@
           "nocall": { "count": 1, "amount_kzt": 8500 },
           "ref": { "count": 1, "amount_kzt": 0 }
         }
+      },
+      "page": {
+        "limit": 50,
+        "offset": 0,
+        "total": 10,
+        "has_more": false
       }
     }
     ```
-  - Errors: `400 Bad Request` (невалидный `channel`/`status`), `401 Unauthorized`, `403 Forbidden`.
+  - Errors: `400 Bad Request` (невалидный `channel`/`status`/`assignee`/`sort`/`limit`/`offset`), `401 Unauthorized`, `403 Forbidden`.
 
 - **`GET /api/leads/{id}`**
   - `{id}` — UUID заявки или её код (`L-1041`, `l-1041`). Код уникален только внутри организации, поэтому поиск по коду всегда ограничен `organization_id` пользователя (`topmd_support` — клиниками с `support_access = true` либо `?organization_id=`). Заявка другой клиники и несуществующий код → `404 not found`, как и для UUID. Остальные методы `/api/leads/{id}/*` принимают только UUID.
@@ -356,9 +366,10 @@
 
 ### 2.5. Контракт Dialogs API (`/api/dialogs/*`)
 
-- **`GET /api/dialogs?channel=all|voice|wa|ig&status=all|bot|need_operator|night_callback|closed_by_bot|closed&q=`**
+- **`GET /api/dialogs?channel=all|voice|wa|ig&status=all|bot|need_operator|night_callback|closed_by_bot|closed&q=&limit=50&offset=0`**
   - Для `clinic_operator`/`clinic_admin` `organization_id` берётся строго из JWT (query-параметр игнорируется).
   - Для `topmd_support` допускается `?organization_id=<org>` (только `support_access = true`, иначе `403`); контакты, `external_chat_id` (`<channel>:••••`), `last_message` и `lead_need` маскируются (`pii_masked: true`), поиск `q` ограничен не-PII полями.
+  - Пагинация: `limit` по умолчанию `50` (`1..200`), `offset >= 0`; `counts` и `need_operator_count` считаются по всей отфильтрованной выборке без пагинации.
   - `topmd_team` → `403 Forbidden`.
   - Response `200 OK`:
     ```json
@@ -388,7 +399,13 @@
         "closed_by_bot": 1,
         "closed": 0
       },
-      "need_operator_count": 1
+      "need_operator_count": 1,
+      "page": {
+        "limit": 50,
+        "offset": 0,
+        "total": 4,
+        "has_more": false
+      }
     }
     ```
 
@@ -423,6 +440,10 @@
 | `topmd_support` | `403` | `403` | `403` | `403` |
 
 - **Нагрузка клиник для `topmd_team`** видна только агрегатами: `open_tasks_count` в `GET /api/projects` (по `clinic` + `internal`) и KPI в `GET /api/analytics/summary`. Строки задач `scope = 'clinic'` (названия, ответственные, сроки) команде не отдаются.
+
+- **`GET /api/tasks?status=all|open|done&assignee=me|none|<uuid>&q=&limit=50&offset=0[&organization_id=]`**
+  - Response `200 OK`: `{"items": [TaskDTO], "counts": {"total", "open", "done", "my_open", "overdue"}, "overdue_count": number, "page": {"limit", "offset", "total", "has_more"}}`.
+  - `counts` и `overdue_count` считаются по всем видимым задачам пользователя (независимо от страницы и фильтра), а `page.total` — по текущим фильтрам (`status`, `assignee`, `q`). Некорректные `status`/`assignee`/`limit`/`offset` → `400 Bad Request`.
 
 - **`POST /api/tasks`**
   - Request: `{"title": "Перезвонить по L-1041", "scope": "clinic", "organization_id": "rakhat", "project_id": "<uuid>", "lead_id": "<uuid>", "assignee_id": "<uuid>", "assignee_label": "Оператор 2", "due_at": "2026-12-07T09:00:00+05:00"}` (обязателен только `title`; `organization_id` учитывается только для `topmd_team`).

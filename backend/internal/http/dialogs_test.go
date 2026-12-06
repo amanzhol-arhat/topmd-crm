@@ -195,6 +195,7 @@ func (s *fakeHTTPDialogStore) ListDialogsWithContactFiltered(_ context.Context, 
 	s.dlgMu.Lock()
 	defer s.dlgMu.Unlock()
 	out := make([]sqlc.ListDialogsWithContactFilteredRow, 0)
+	q := strings.ToLower(strings.TrimSpace(arg.Query))
 	for _, d := range s.dialogs {
 		if d.OrganizationID != arg.OrganizationID {
 			continue
@@ -205,11 +206,76 @@ func (s *fakeHTTPDialogStore) ListDialogsWithContactFiltered(_ context.Context, 
 		if arg.State != "" && d.State != arg.State {
 			continue
 		}
-		out = append(out, sqlc.ListDialogsWithContactFilteredRow(s.joinRow(d)))
+		joined := s.joinRow(d)
+		if q != "" {
+			leadCode := ""
+			if joined.LeadCode != nil {
+				leadCode = *joined.LeadCode
+			}
+			leadNeed := ""
+			if joined.LeadNeed != nil {
+				leadNeed = *joined.LeadNeed
+			}
+			match := strings.Contains(strings.ToLower(leadCode), q) ||
+				strings.Contains(strings.ToLower(leadNeed), q)
+			if !match && arg.SearchPii {
+				phone := ""
+				if joined.ContactPhone != nil {
+					phone = *joined.ContactPhone
+				}
+				ig := ""
+				if joined.ContactIgUsername != nil {
+					ig = *joined.ContactIgUsername
+				}
+				match = strings.Contains(strings.ToLower(joined.LastMessage), q) ||
+					strings.Contains(strings.ToLower(joined.ExternalChatID), q) ||
+					strings.Contains(strings.ToLower(joined.ContactDisplayName), q) ||
+					strings.Contains(strings.ToLower(phone), q) ||
+					strings.Contains(strings.ToLower(ig), q)
+			}
+			if !match {
+				continue
+			}
+		}
+		out = append(out, sqlc.ListDialogsWithContactFilteredRow(joined))
 	}
 	sort.Slice(out, func(i, j int) bool {
-		return out[i].LastMessageAt.Time.After(out[j].LastMessageAt.Time)
+		if !out[i].LastMessageAt.Time.Equal(out[j].LastMessageAt.Time) {
+			return out[i].LastMessageAt.Time.After(out[j].LastMessageAt.Time)
+		}
+		return service.FormatUUID(out[i].ID) > service.FormatUUID(out[j].ID)
 	})
+	if arg.RowOffset > 0 {
+		if int(arg.RowOffset) >= len(out) {
+			return []sqlc.ListDialogsWithContactFilteredRow{}, nil
+		}
+		out = out[arg.RowOffset:]
+	}
+	if arg.RowLimit > 0 && int(arg.RowLimit) < len(out) {
+		out = out[:arg.RowLimit]
+	}
+	return out, nil
+}
+
+func (s *fakeHTTPDialogStore) AggregateDialogsFiltered(ctx context.Context, arg sqlc.AggregateDialogsFilteredParams) ([]sqlc.AggregateDialogsFilteredRow, error) {
+	rows, err := s.ListDialogsWithContactFiltered(ctx, sqlc.ListDialogsWithContactFilteredParams{
+		OrganizationID: arg.OrganizationID,
+		Channel:        arg.Channel,
+		State:          arg.State,
+		Query:          arg.Query,
+		SearchPii:      arg.SearchPii,
+	})
+	if err != nil {
+		return nil, err
+	}
+	byState := make(map[string]int64)
+	for _, r := range rows {
+		byState[r.State]++
+	}
+	out := make([]sqlc.AggregateDialogsFilteredRow, 0, len(byState))
+	for st, cnt := range byState {
+		out = append(out, sqlc.AggregateDialogsFilteredRow{State: st, DialogCount: cnt})
+	}
 	return out, nil
 }
 

@@ -26,11 +26,12 @@ import type {
 
 interface StaffPageProps {
   user: UserProfile;
+  searchQuery?: string;
 }
 
 type StatusFilter = "all" | "active" | "inactive";
 
-export function StaffPage({ user }: StaffPageProps) {
+export function StaffPage({ user, searchQuery = "" }: StaffPageProps) {
   const isClinicAdmin = user.role === "clinic_admin";
 
   const [staff, setStaff] = useState<StaffUserDTO[]>([]);
@@ -82,7 +83,7 @@ export function StaffPage({ user }: StaffPageProps) {
   }, [staff]);
 
   const filteredStaff = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = (query.trim() || searchQuery.trim()).toLowerCase();
     return staff.filter((item) => {
       if (filter === "active" && !item.is_active) return false;
       if (filter === "inactive" && item.is_active) return false;
@@ -95,7 +96,7 @@ export function StaffPage({ user }: StaffPageProps) {
       }
       return true;
     });
-  }, [staff, filter, query]);
+  }, [staff, filter, query, searchQuery]);
 
   const handleRoleChange = async (
     target: StaffUserDTO,

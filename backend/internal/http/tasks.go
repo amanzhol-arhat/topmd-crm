@@ -52,13 +52,27 @@ func (h *taskHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items, err := h.svc.ListTasks(r.Context(), principal, requestedOrgForTeam(r, principal))
+	page, err := parsePageQuery(r)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	res, err := h.svc.ListTasks(r.Context(), principal, service.ListTasksFilter{
+		RequestedOrgID: requestedOrgForTeam(r, principal),
+		Status:         r.URL.Query().Get("status"),
+		Assignee:       r.URL.Query().Get("assignee"),
+		Query:          r.URL.Query().Get("q"),
+		Limit:          page.Limit,
+		HasLimit:       page.HasLimit,
+		Offset:         page.Offset,
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (h *taskHandler) Get(w http.ResponseWriter, r *http.Request) {

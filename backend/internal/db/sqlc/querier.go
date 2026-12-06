@@ -9,6 +9,11 @@ import (
 )
 
 type Querier interface {
+	// CRM-23: счётчики по статусам диалогов для тех же фильтров, но по всей выборке (без пагинации).
+	AggregateDialogsFiltered(ctx context.Context, arg AggregateDialogsFilteredParams) ([]AggregateDialogsFilteredRow, error)
+	// CRM-23: счётчики и суммы по этапам для тех же фильтров, что и ListLeadsWithContactFiltered,
+	// но по всей выборке (без пагинации) — шапка канбана и бейджи не зависят от загруженной страницы.
+	AggregateLeadsFiltered(ctx context.Context, arg AggregateLeadsFilteredParams) ([]AggregateLeadsFilteredRow, error)
 	AnalyticsLeadsByChannel(ctx context.Context, organizationID string) ([]AnalyticsLeadsByChannelRow, error)
 	// Агрегаты для раздела «Аналитика» (GET /api/analytics/summary).
 	// Каждый запрос считается строго в рамках одной organization_id; сводка по нескольким клиникам собирается в сервисе.
@@ -16,6 +21,8 @@ type Querier interface {
 	AnalyticsLeadsByType(ctx context.Context, arg AnalyticsLeadsByTypeParams) (AnalyticsLeadsByTypeRow, error)
 	ConsumeUserActionToken(ctx context.Context, arg ConsumeUserActionTokenParams) (UserActionToken, error)
 	CountActiveAdminsByOrg(ctx context.Context, organizationID string) (int64, error)
+	// CRM-23: общее число задач по текущим фильтрам (без пагинации).
+	CountTasksFiltered(ctx context.Context, arg CountTasksFilteredParams) (int64, error)
 	CreateAuditLog(ctx context.Context, arg CreateAuditLogParams) (AuditLog, error)
 	CreateAutomationRule(ctx context.Context, arg CreateAutomationRuleParams) (AutomationRule, error)
 	CreateContact(ctx context.Context, arg CreateContactParams) (Contact, error)
@@ -88,6 +95,8 @@ type Querier interface {
 	ListLeadsByContact(ctx context.Context, arg ListLeadsByContactParams) ([]Lead, error)
 	ListLeadsByOrg(ctx context.Context, organizationID string) ([]Lead, error)
 	ListLeadsByOrgAndStatus(ctx context.Context, arg ListLeadsByOrgAndStatusParams) ([]Lead, error)
+	// CRM-23: серверная сортировка (sort_order: new | old | updated | amount | callback)
+	// и пагинация. Порядок обязан совпадать с service.leadSortLess (слияние организаций поддержки).
 	ListLeadsWithContactFiltered(ctx context.Context, arg ListLeadsWithContactFilteredParams) ([]ListLeadsWithContactFilteredRow, error)
 	ListMessagesByDialog(ctx context.Context, arg ListMessagesByDialogParams) ([]Message, error)
 	ListOrganizations(ctx context.Context) ([]Organization, error)
@@ -97,6 +106,8 @@ type Querier interface {
 	ListTasksByOrg(ctx context.Context, organizationID string) ([]Task, error)
 	ListTasksByOrgAndScope(ctx context.Context, arg ListTasksByOrgAndScopeParams) ([]Task, error)
 	ListTasksWithRefsByOrgAndScopes(ctx context.Context, arg ListTasksWithRefsByOrgAndScopesParams) ([]ListTasksWithRefsByOrgAndScopesRow, error)
+	// CRM-23: серверная фильтрация и пагинация списка задач.
+	ListTasksWithRefsFiltered(ctx context.Context, arg ListTasksWithRefsFilteredParams) ([]ListTasksWithRefsFilteredRow, error)
 	// CRM-19: имена авторов событий таймлайна и сообщений (включая отключённых сотрудников).
 	ListUserNamesByOrg(ctx context.Context, organizationID string) ([]ListUserNamesByOrgRow, error)
 	ListUsersByOrg(ctx context.Context, organizationID string) ([]User, error)
@@ -104,6 +115,8 @@ type Querier interface {
 	NextLeadCodeNumber(ctx context.Context, organizationID string) (int32, error)
 	// CRM-19: перенос открытой авто-задачи «Перезвонить» вместо создания дубля.
 	RescheduleOpenLeadTask(ctx context.Context, arg RescheduleOpenLeadTaskParams) (int64, error)
+	// CRM-23: сводные счётчики задач (всего, открытые, выполненные, мои открытые, просроченные) без пагинации.
+	SummarizeTasksByOrgAndScopes(ctx context.Context, arg SummarizeTasksByOrgAndScopesParams) (SummarizeTasksByOrgAndScopesRow, error)
 	ToggleTaskDone(ctx context.Context, arg ToggleTaskDoneParams) (Task, error)
 	ToggleTaskDoneInScopes(ctx context.Context, arg ToggleTaskDoneInScopesParams) (Task, error)
 	TouchLeadUpdatedAt(ctx context.Context, arg TouchLeadUpdatedAtParams) (Lead, error)

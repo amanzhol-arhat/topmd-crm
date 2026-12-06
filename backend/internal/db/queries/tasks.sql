@@ -74,7 +74,94 @@ FROM tasks t
 LEFT JOIN projects p ON p.id = t.project_id AND p.organization_id = t.organization_id
 LEFT JOIN leads l ON l.id = t.lead_id AND l.organization_id = t.organization_id
 WHERE t.organization_id = sqlc.arg(organization_id) AND t.scope = ANY(sqlc.arg(scopes)::text[])
-ORDER BY t.is_done ASC, t.due_at ASC NULLS LAST, t.created_at DESC;
+ORDER BY t.is_done ASC, t.due_at ASC NULLS LAST, t.created_at DESC, t.id DESC;
+
+-- name: ListTasksWithRefsFiltered :many
+-- CRM-23: серверная фильтрация и пагинация списка задач.
+SELECT t.id, t.organization_id, t.project_id, t.lead_id, t.scope, t.title, t.assignee_id, t.assignee_label, t.due_at, t.is_done, t.created_at,
+       COALESCE(p.name, '')::text AS project_name,
+       COALESCE(l.code, '')::text AS lead_code
+FROM tasks t
+LEFT JOIN projects p ON p.id = t.project_id AND p.organization_id = t.organization_id
+LEFT JOIN leads l ON l.id = t.lead_id AND l.organization_id = t.organization_id
+WHERE t.organization_id = sqlc.arg(organization_id)
+  AND t.scope = ANY(sqlc.arg(scopes)::text[])
+  AND (
+      sqlc.arg(status_filter)::text = ''
+      OR (sqlc.arg(status_filter)::text = 'open' AND t.is_done = false)
+      OR (sqlc.arg(status_filter)::text = 'done' AND t.is_done = true)
+  )
+  AND (
+      sqlc.arg(assignee_filter)::text = ''
+      OR (sqlc.arg(assignee_filter)::text = 'none' AND t.assignee_id IS NULL)
+      OR t.assignee_id::text = sqlc.arg(assignee_filter)::text
+      OR (
+          sqlc.arg(assignee_label_fallback)::text <> ''
+          AND t.assignee_id IS NULL
+          AND BTRIM(t.assignee_label) = BTRIM(sqlc.arg(assignee_label_fallback)::text)
+      )
+  )
+  AND (
+      sqlc.arg(query)::text = ''
+      OR t.title ILIKE '%' || sqlc.arg(query)::text || '%'
+      OR COALESCE(p.name, '') ILIKE '%' || sqlc.arg(query)::text || '%'
+      OR COALESCE(l.code, '') ILIKE '%' || sqlc.arg(query)::text || '%'
+      OR t.assignee_label ILIKE '%' || sqlc.arg(query)::text || '%'
+  )
+ORDER BY t.is_done ASC, t.due_at ASC NULLS LAST, t.created_at DESC, t.id DESC
+LIMIT sqlc.arg(row_limit)::integer OFFSET sqlc.arg(row_offset)::integer;
+
+-- name: CountTasksFiltered :one
+-- CRM-23: общее число задач по текущим фильтрам (без пагинации).
+SELECT COUNT(*)::bigint AS total_count
+FROM tasks t
+LEFT JOIN projects p ON p.id = t.project_id AND p.organization_id = t.organization_id
+LEFT JOIN leads l ON l.id = t.lead_id AND l.organization_id = t.organization_id
+WHERE t.organization_id = sqlc.arg(organization_id)
+  AND t.scope = ANY(sqlc.arg(scopes)::text[])
+  AND (
+      sqlc.arg(status_filter)::text = ''
+      OR (sqlc.arg(status_filter)::text = 'open' AND t.is_done = false)
+      OR (sqlc.arg(status_filter)::text = 'done' AND t.is_done = true)
+  )
+  AND (
+      sqlc.arg(assignee_filter)::text = ''
+      OR (sqlc.arg(assignee_filter)::text = 'none' AND t.assignee_id IS NULL)
+      OR t.assignee_id::text = sqlc.arg(assignee_filter)::text
+      OR (
+          sqlc.arg(assignee_label_fallback)::text <> ''
+          AND t.assignee_id IS NULL
+          AND BTRIM(t.assignee_label) = BTRIM(sqlc.arg(assignee_label_fallback)::text)
+      )
+  )
+  AND (
+      sqlc.arg(query)::text = ''
+      OR t.title ILIKE '%' || sqlc.arg(query)::text || '%'
+      OR COALESCE(p.name, '') ILIKE '%' || sqlc.arg(query)::text || '%'
+      OR COALESCE(l.code, '') ILIKE '%' || sqlc.arg(query)::text || '%'
+      OR t.assignee_label ILIKE '%' || sqlc.arg(query)::text || '%'
+  );
+
+-- name: SummarizeTasksByOrgAndScopes :one
+-- CRM-23: сводные счётчики задач (всего, открытые, выполненные, мои открытые, просроченные) без пагинации.
+SELECT COUNT(*)::bigint AS total_count,
+       COUNT(*) FILTER (WHERE NOT t.is_done)::bigint AS open_count,
+       COUNT(*) FILTER (WHERE t.is_done)::bigint AS done_count,
+       COUNT(*) FILTER (
+           WHERE NOT t.is_done
+             AND (
+                 (sqlc.arg(my_user_id)::text <> '' AND t.assignee_id::text = sqlc.arg(my_user_id)::text)
+                 OR (sqlc.arg(my_full_name)::text <> '' AND t.assignee_id IS NULL AND BTRIM(t.assignee_label) = BTRIM(sqlc.arg(my_full_name)::text))
+             )
+       )::bigint AS my_open_count,
+       COUNT(*) FILTER (
+           WHERE NOT t.is_done
+             AND t.due_at IS NOT NULL
+             AND t.due_at < sqlc.arg(now_at)::timestamptz
+       )::bigint AS overdue_count
+FROM tasks t
+WHERE t.organization_id = sqlc.arg(organization_id)
+  AND t.scope = ANY(sqlc.arg(scopes)::text[]);
 
 -- name: GetTaskWithRefsByIDAndScopes :one
 SELECT t.id, t.organization_id, t.project_id, t.lead_id, t.scope, t.title, t.assignee_id, t.assignee_label, t.due_at, t.is_done, t.created_at,

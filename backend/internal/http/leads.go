@@ -77,12 +77,22 @@ func (h *leadHandler) List(w http.ResponseWriter, r *http.Request) {
 		requestedOrgID = r.URL.Query().Get("organization_id")
 	}
 
+	page, err := parsePageQuery(r)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+
 	result, err := h.svc.ListLeads(r.Context(), principal, service.ListLeadsFilter{
 		Channel:        r.URL.Query().Get("channel"),
 		Status:         r.URL.Query().Get("status"),
 		Query:          r.URL.Query().Get("q"),
 		Assignee:       r.URL.Query().Get("assignee"),
+		Sort:           r.URL.Query().Get("sort"),
 		RequestedOrgID: requestedOrgID,
+		Limit:          page.Limit,
+		HasLimit:       page.HasLimit,
+		Offset:         page.Offset,
 	})
 	if err != nil {
 		writeServiceError(w, err)
@@ -312,7 +322,7 @@ func (h *leadHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	callbackAt, err := time.Parse(time.RFC3339, strings.TrimSpace(req.CallbackAt))
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "callback_at must be an RFC 3339 timestamp"})
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "callback_at must be an RFC 3339 timestamp", Code: "invalid_callback_at"})
 		return
 	}
 	detail, err := h.svc.SetLeadCallback(r.Context(), principal, leadID, service.SetLeadCallbackInput{
@@ -371,7 +381,7 @@ func (h *leadHandler) CreateFromDialog(w http.ResponseWriter, r *http.Request) {
 	res, err := h.svc.CreateLeadFromDialog(r.Context(), principal, dialogID, service.CreateLeadFromDialogInput{Need: req.Need})
 	if err != nil {
 		if errors.Is(err, service.ErrDialogHasLead) {
-			writeJSON(w, http.StatusConflict, errorResponse{Error: "dialog already has a lead"})
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "dialog already has a lead", Code: "dialog_already_linked"})
 			return
 		}
 		writeServiceError(w, err)

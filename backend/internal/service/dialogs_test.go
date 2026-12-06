@@ -291,8 +291,42 @@ func (s *fakeDialogStore) ListDialogsWithContactFiltered(_ context.Context, arg 
 		out = append(out, sqlc.ListDialogsWithContactFilteredRow(joined))
 	}
 	sort.Slice(out, func(i, j int) bool {
-		return out[i].LastMessageAt.Time.After(out[j].LastMessageAt.Time)
+		if !out[i].LastMessageAt.Time.Equal(out[j].LastMessageAt.Time) {
+			return out[i].LastMessageAt.Time.After(out[j].LastMessageAt.Time)
+		}
+		return FormatUUID(out[i].ID) > FormatUUID(out[j].ID)
 	})
+	if arg.RowOffset > 0 {
+		if int(arg.RowOffset) >= len(out) {
+			return []sqlc.ListDialogsWithContactFilteredRow{}, nil
+		}
+		out = out[arg.RowOffset:]
+	}
+	if arg.RowLimit > 0 && int(arg.RowLimit) < len(out) {
+		out = out[:arg.RowLimit]
+	}
+	return out, nil
+}
+
+func (s *fakeDialogStore) AggregateDialogsFiltered(ctx context.Context, arg sqlc.AggregateDialogsFilteredParams) ([]sqlc.AggregateDialogsFilteredRow, error) {
+	rows, err := s.ListDialogsWithContactFiltered(ctx, sqlc.ListDialogsWithContactFilteredParams{
+		OrganizationID: arg.OrganizationID,
+		Channel:        arg.Channel,
+		State:          arg.State,
+		Query:          arg.Query,
+		SearchPii:      arg.SearchPii,
+	})
+	if err != nil {
+		return nil, err
+	}
+	byState := make(map[string]int64)
+	for _, r := range rows {
+		byState[r.State]++
+	}
+	out := make([]sqlc.AggregateDialogsFilteredRow, 0, len(byState))
+	for st, cnt := range byState {
+		out = append(out, sqlc.AggregateDialogsFilteredRow{State: st, DialogCount: cnt})
+	}
 	return out, nil
 }
 

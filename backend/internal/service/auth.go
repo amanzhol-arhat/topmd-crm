@@ -102,16 +102,23 @@ type AuthStore interface {
 	GetOrganizationByID(ctx context.Context, id string) (sqlc.Organization, error)
 }
 
+// OrganizationSummary describes a tenant organization accessible to the authenticated user.
+type OrganizationSummary struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 // UserProfile is the safe public representation of an authenticated user (never includes password_hash).
 type UserProfile struct {
-	ID                 string `json:"id"`
-	OrganizationID     string `json:"organization_id"`
-	OrganizationName   string `json:"organization_name"`
-	Email              string `json:"email"`
-	FullName           string `json:"full_name"`
-	Role               Role   `json:"role"`
-	PIIMasked          bool   `json:"pii_masked"`
-	MustChangePassword bool   `json:"must_change_password"`
+	ID                      string                `json:"id"`
+	OrganizationID          string                `json:"organization_id"`
+	OrganizationName        string                `json:"organization_name"`
+	Email                   string                `json:"email"`
+	FullName                string                `json:"full_name"`
+	Role                    Role                  `json:"role"`
+	PIIMasked               bool                  `json:"pii_masked"`
+	MustChangePassword      bool                  `json:"must_change_password"`
+	AccessibleOrganizations []OrganizationSummary `json:"accessible_organizations,omitempty"`
 }
 
 // LoginResult is returned on successful authentication.
@@ -230,14 +237,15 @@ func (s *AuthService) IssueSessionForUser(ctx context.Context, user sqlc.User) (
 		Token:     token,
 		ExpiresAt: expiresAt,
 		User: UserProfile{
-			ID:                 FormatUUID(user.ID),
-			OrganizationID:     user.OrganizationID,
-			OrganizationName:   org.Name,
-			Email:              user.Email,
-			FullName:           user.FullName,
-			Role:               role,
-			PIIMasked:          role.RequiresPIIMasking(),
-			MustChangePassword: user.MustChangePassword,
+			ID:                      FormatUUID(user.ID),
+			OrganizationID:          user.OrganizationID,
+			OrganizationName:        org.Name,
+			Email:                   user.Email,
+			FullName:                user.FullName,
+			Role:                    role,
+			PIIMasked:               role.RequiresPIIMasking(),
+			MustChangePassword:      user.MustChangePassword,
+			AccessibleOrganizations: s.resolveAccessibleOrganizations(ctx, role, org),
 		},
 	}, nil
 }
@@ -316,15 +324,46 @@ func (s *AuthService) Me(ctx context.Context, p Principal) (UserProfile, error) 
 	}
 
 	return UserProfile{
-		ID:                 FormatUUID(user.ID),
-		OrganizationID:     user.OrganizationID,
-		OrganizationName:   org.Name,
-		Email:              user.Email,
-		FullName:           user.FullName,
-		Role:               role,
-		PIIMasked:          role.RequiresPIIMasking(),
-		MustChangePassword: user.MustChangePassword,
+		ID:                      FormatUUID(user.ID),
+		OrganizationID:          user.OrganizationID,
+		OrganizationName:        org.Name,
+		Email:                   user.Email,
+		FullName:                user.FullName,
+		Role:                    role,
+		PIIMasked:               role.RequiresPIIMasking(),
+		MustChangePassword:      user.MustChangePassword,
+		AccessibleOrganizations: s.resolveAccessibleOrganizations(ctx, role, org),
 	}, nil
+}
+
+func (s *AuthService) resolveAccessibleOrganizations(ctx context.Context, role Role, ownOrg sqlc.Organization) []OrganizationSummary {
+	if role.IsClinic() {
+		return []OrganizationSummary{{ID: ownOrg.ID, Name: ownOrg.Name}}
+	}
+
+	lister, ok := s.store.(interface {
+		ListOrganizations(ctx context.Context) ([]sqlc.Organization, error)
+	})
+	if !ok {
+		return nil
+	}
+
+	orgs, err := lister.ListOrganizations(ctx)
+	if err != nil {
+		return nil
+	}
+
+	out := make([]OrganizationSummary, 0, len(orgs))
+	for _, org := range orgs {
+		if role == RoleTopMDSupport && !ParseOrganizationSettings(org.Settings).SupportAccess {
+			continue
+		}
+		out = append(out, OrganizationSummary{
+			ID:   org.ID,
+			Name: org.Name,
+		})
+	}
+	return out
 }
 
 // SignToken creates an HS256-signed JWT for the given Principal.

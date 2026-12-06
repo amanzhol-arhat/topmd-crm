@@ -8,7 +8,13 @@ import {
   Trash2,
   UserCheck,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import {
@@ -18,15 +24,17 @@ import {
   listLeads,
   listProjects,
   listStaffUsers,
-  listTasks,
+  listTasksPage,
   toggleTask,
 } from "@/lib/api";
 import { buildPath, useAppRouter } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type {
   LeadDTO,
+  PageMeta,
   ProjectDTO,
   StaffUserDTO,
+  TaskCounts,
   TaskDTO,
   UserProfile,
 } from "@/types/crm";
@@ -56,6 +64,17 @@ const STATUS_FILTERS: { id: StatusFilter; label: string }[] = [
   { id: "done", label: "Выполненные" },
 ];
 
+function hasMoreTasks(
+  isServerPaginated: boolean,
+  page: PageMeta | null,
+  statusFilter: StatusFilter,
+  visibleCount: number,
+): boolean {
+  if (!page?.has_more) return false;
+  if (isServerPaginated) return true;
+  return statusFilter === "all" && visibleCount < page.total;
+}
+
 function chipClass(active: boolean) {
   return active
     ? "rounded-full border border-primary bg-primary-soft px-3.5 py-1 text-xs font-semibold text-primary-strong cursor-pointer"
@@ -75,10 +94,14 @@ export function TasksPage({
   const routeTaskId = section === "tasks" ? (params[0] ?? null) : null;
 
   const [tasks, setTasks] = useState<TaskDTO[]>([]);
+  const [serverCounts, setServerCounts] = useState<TaskCounts | null>(null);
+  const [page, setPage] = useState<PageMeta | null>(null);
+  const [isServerPaginated, setIsServerPaginated] = useState(false);
   const [projects, setProjects] = useState<ProjectDTO[]>([]);
   const [staff, setStaff] = useState<StaffUserDTO[]>([]);
   const [leads, setLeads] = useState<LeadDTO[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingIds, setPendingIds] = useState<Set<string>>(new Set());
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("open");
@@ -89,34 +112,124 @@ export function TasksPage({
   const [deleteSubmitting, setDeleteSubmitting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [debouncedQuery, setDebouncedQuery] = useState(searchQuery);
+  const listSeqRef = useRef(0);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQuery(searchQuery), 180);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
 
   const load = useCallback(async () => {
     if (!canAccess) return;
+    const seq = ++listSeqRef.current;
     try {
-      const [taskItems, projectItems, staffItems, leadsRes] = await Promise.all([
-        listTasks(),
+      const [taskRes, projectItems, staffItems, leadsRes] = await Promise.all([
+        listTasksPage(),
         listProjects().catch(() => [] as ProjectDTO[]),
         listStaffUsers().catch(() => [] as StaffUserDTO[]),
         !isTeam ? listLeads().catch(() => null) : Promise.resolve(null),
       ]);
-      setTasks(taskItems);
+      if (seq !== listSeqRef.current) return;
+      const paginated = Boolean(
+        taskRes.page &&
+          (taskRes.page.has_more ||
+            (taskRes.counts?.total ?? taskRes.page.total) >
+              taskRes.page.limit),
+      );
+      setTasks(taskRes.items);
+      setServerCounts(taskRes.counts ?? null);
+      setPage(taskRes.page ?? null);
+      setIsServerPaginated(paginated);
       setProjects(projectItems);
       setStaff(staffItems);
       setLeads(leadsRes?.items ?? []);
       setError(null);
       setNowMs(Date.now());
     } catch (err) {
+      if (seq !== listSeqRef.current) return;
       setError(
         err instanceof ApiError ? err.message : "Не удалось загрузить задачи",
       );
     } finally {
-      setLoading(false);
+      if (seq === listSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [canAccess, isTeam]);
 
   useEffect(() => {
     void load();
   }, [load, realtimeTick]);
+
+  // При большом числе задач (> 1 страницы) фильтрация и поиск выполняются на сервере.
+  useEffect(() => {
+    if (!canAccess || !isServerPaginated) return;
+    const seq = ++listSeqRef.current;
+    setLoading(true);
+    listTasksPage({
+      status: statusFilter,
+      assignee: onlyMine ? "me" : undefined,
+      q: debouncedQuery,
+    })
+      .then((res) => {
+        if (seq !== listSeqRef.current) return;
+        setTasks(res.items);
+        if (res.counts) setServerCounts(res.counts);
+        setPage(res.page ?? null);
+        setError(null);
+      })
+      .catch((err) => {
+        if (seq !== listSeqRef.current) return;
+        setError(
+          err instanceof ApiError ? err.message : "Не удалось загрузить задачи",
+        );
+      })
+      .finally(() => {
+        if (seq === listSeqRef.current) setLoading(false);
+      });
+  }, [canAccess, isServerPaginated, statusFilter, onlyMine, debouncedQuery]);
+
+  const handleLoadMore = async () => {
+    if (!canAccess || loading || loadingMore || !page?.has_more) return;
+    const seq = listSeqRef.current;
+    setLoadingMore(true);
+    setError(null);
+    try {
+      const res = await listTasksPage({
+        status: isServerPaginated ? statusFilter : undefined,
+        assignee: isServerPaginated && onlyMine ? "me" : undefined,
+        q: isServerPaginated ? debouncedQuery : undefined,
+        limit: page.limit || 50,
+        offset: tasks.length,
+      });
+      if (seq !== listSeqRef.current) return;
+      setTasks((prev) => {
+        const seen = new Set(prev.map((t) => t.id));
+        const next = [...prev];
+        for (const t of res.items) {
+          if (!seen.has(t.id)) {
+            seen.add(t.id);
+            next.push(t);
+          }
+        }
+        return next;
+      });
+      if (res.counts) setServerCounts(res.counts);
+      setPage(res.page ?? null);
+    } catch (err) {
+      if (seq !== listSeqRef.current) return;
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Не удалось загрузить следующие задачи",
+      );
+    } finally {
+      if (seq === listSeqRef.current) {
+        setLoadingMore(false);
+      }
+    }
+  };
 
   // Open task card if URL points to /tasks/:id.
   useEffect(() => {
@@ -145,17 +258,26 @@ export function TasksPage({
     return () => window.clearInterval(id);
   }, []);
 
-  const overdueCount = useMemo(
+  const localOverdueCount = useMemo(
     () => countOverdueTasks(tasks, nowMs),
     [tasks, nowMs],
   );
+  const overdueCount = isServerPaginated && serverCounts
+    ? serverCounts.overdue
+    : localOverdueCount;
   const openCount = useMemo(
-    () => tasks.filter((t) => !t.is_done).length,
-    [tasks],
+    () =>
+      isServerPaginated && serverCounts
+        ? serverCounts.open
+        : tasks.filter((t) => !t.is_done).length,
+    [isServerPaginated, serverCounts, tasks],
   );
   const myOpenCount = useMemo(
-    () => tasks.filter((t) => !t.is_done && isMyTask(user, t)).length,
-    [tasks, user],
+    () =>
+      isServerPaginated && serverCounts
+        ? serverCounts.my_open
+        : tasks.filter((t) => !t.is_done && isMyTask(user, t)).length,
+    [isServerPaginated, serverCounts, tasks, user],
   );
 
   useEffect(() => {
@@ -515,6 +637,34 @@ export function TasksPage({
                 );
               })}
             </ul>
+          )}
+
+          {hasMoreTasks(isServerPaginated, page, statusFilter, visibleTasks.length) && (
+            <div className="flex items-center justify-between gap-3 border-t border-divider bg-surface-subtle px-4 py-2.5 text-xs text-muted">
+              <span>
+                Показано{" "}
+                <strong className="font-mono font-semibold text-ink tabular-nums">
+                  {visibleTasks.length}
+                </strong>{" "}
+                из{" "}
+                <strong className="font-mono font-semibold text-ink tabular-nums">
+                  {page?.total ?? visibleTasks.length}
+                </strong>
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="tasks-load-more"
+                onClick={() => void handleLoadMore()}
+                disabled={loadingMore}
+              >
+                {loadingMore && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                Показать ещё
+              </Button>
+            </div>
           )}
         </div>
       </div>

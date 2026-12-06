@@ -4,6 +4,18 @@ export type UserRole =
   | "topmd_team"
   | "topmd_support";
 
+export interface OrganizationSummary {
+  id: string;
+  name: string;
+}
+
+export interface PageMeta {
+  limit: number;
+  offset: number;
+  total: number;
+  has_more: boolean;
+}
+
 export interface UserProfile {
   id: string;
   organization_id: string;
@@ -13,6 +25,7 @@ export interface UserProfile {
   role: UserRole;
   pii_masked: boolean;
   must_change_password?: boolean;
+  accessible_organizations?: OrganizationSummary[];
 }
 
 export interface DependencyStatus {
@@ -293,6 +306,7 @@ export interface LeadAggregates {
 export interface LeadListResponse {
   items: LeadDTO[];
   aggregates: LeadAggregates;
+  page?: PageMeta;
 }
 
 export interface CreateLeadPayload {
@@ -353,6 +367,21 @@ export interface RevealContactResult {
 }
 
 export type TaskScope = "clinic" | "internal";
+
+export interface TaskCounts {
+  total: number;
+  open: number;
+  done: number;
+  my_open: number;
+  overdue: number;
+}
+
+export interface TaskListResponse {
+  items: TaskDTO[];
+  counts?: TaskCounts;
+  overdue_count?: number;
+  page?: PageMeta;
+}
 
 export interface TaskDTO {
   id: string;
@@ -573,6 +602,7 @@ export interface DialogListResponse {
   items: DialogDTO[];
   counts: DialogCounts;
   need_operator_count: number;
+  page?: PageMeta;
 }
 
 export interface DialogMessagesResponse {

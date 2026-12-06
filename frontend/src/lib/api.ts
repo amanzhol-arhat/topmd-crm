@@ -34,6 +34,7 @@ import type {
   StaffUserDTO,
   TakeoverDialogResult,
   TaskDTO,
+  TaskListResponse,
   UpdateContactPayload,
   UpdateLeadPayload,
   UpdateProjectPayload,
@@ -51,6 +52,8 @@ export class ApiError extends Error {
   readonly cancelledExternalRef?: string;
   /** Field rejected by validation (e.g. `phone` for PATCH /api/contacts/{id}). */
   readonly field?: string;
+  /** Raw server error string kept only for diagnostics when localized for the user. */
+  readonly rawDetail?: string;
 
   constructor(
     message: string,
@@ -62,6 +65,7 @@ export class ApiError extends Error {
       previousCancelled?: boolean;
       cancelledExternalRef?: string;
       field?: string;
+      rawDetail?: string;
     },
   ) {
     super(message);
@@ -73,6 +77,7 @@ export class ApiError extends Error {
     this.previousCancelled = options?.previousCancelled;
     this.cancelledExternalRef = options?.cancelledExternalRef;
     this.field = options?.field;
+    this.rawDetail = options?.rawDetail;
   }
 }
 
@@ -104,6 +109,122 @@ const PUBLIC_AUTH_PATHS = new Set([
   "/api/auth/setup-password",
 ]);
 
+const CYRILLIC_RE = /[А-Яа-яЁёӘәІіҢңҒғҮүҰұҚқӨөҺһ]/;
+
+const ERROR_CODE_MESSAGES_RU: Record<string, string> = {
+  unauthorized: "Требуется авторизация",
+  forbidden: "Недостаточно прав для выполнения действия",
+  support_access_disabled: "Доступ поддержки для этой клиники отключён",
+  not_found: "Запись не найдена или недоступна",
+  bad_request: "Некорректные данные запроса",
+  validation_error: "Проверьте заполнение полей запроса",
+  invalid_callback_at: "Укажите корректную дату и время перезвона",
+  dialog_already_linked: "У этого диалога уже есть связанная заявка",
+  dialog_closed: "Диалог закрыт. Нажмите «Открыть снова», чтобы продолжить переписку.",
+  contact_conflict: "Пациент с таким телефоном или Instagram уже есть в базе клиники",
+  already_booked: "У заявки уже есть активная запись в 1С. Сначала отмените или перенесите её.",
+  no_active_booking: "У заявки нет активной записи в 1С",
+  not_configured: "Интеграция не подключена для этой клиники",
+  booking_rejected: "1С отклонила запись — выберите другое время или проверьте данные",
+  warming: "Справочник 1С прогревается — повторите запрос через несколько секунд",
+  book_timeout_uncertain:
+    "Таймаут при записи в 1С: статус записи неопределён, проверьте расписание перед повтором",
+  upstream_transport_error: "Внешний сервис интеграции временно недоступен",
+  email_exists: "Сотрудник с таким email уже существует",
+  user_inactive: "Учётная запись сотрудника отключена",
+  cannot_deactivate_self: "Нельзя отключить собственную учётную запись",
+  cannot_demote_self: "Нельзя понизить собственную роль администратора",
+  last_active_admin: "В клинике должен остаться хотя бы один активный администратор",
+  invalid_current_password: "Неверный текущий пароль",
+  password_too_short: "Новый пароль должен содержать не менее 8 символов",
+  password_unchanged: "Новый пароль должен отличаться от текущего",
+  token_invalid_or_expired: "Ссылка недействительна или срок её действия истёк",
+  conflict: "Конфликт данных — обновите страницу и повторите попытку",
+  internal_error: "Внутренняя ошибка сервера — попробуйте позже",
+};
+
+const RAW_ENGLISH_MESSAGES_RU: Record<string, string> = {
+  unauthorized: "Требуется авторизация",
+  forbidden: "Недостаточно прав для выполнения действия",
+  "not found": "Запись не найдена или недоступна",
+  "bad request": "Некорректные данные запроса",
+  "internal server error": "Внутренняя ошибка сервера — попробуйте позже",
+  conflict: "Конфликт данных — обновите страницу и повторите попытку",
+  "support access is disabled for this organization":
+    "Доступ поддержки для этой клиники отключён",
+  "dialog already has a lead": "У этого диалога уже есть связанная заявка",
+  "callback_at must be an RFC 3339 timestamp":
+    "Укажите корректную дату и время перезвона",
+  "1c integration is not configured for this clinic":
+    "Интеграция с 1С не подключена для этой клиники",
+  "booking rejected by 1c":
+    "1С отклонила запись — выберите другое время или проверьте данные",
+  "1c cache is warming up":
+    "Справочник 1С прогревается — повторите запрос через несколько секунд",
+  "booking timeout: outcome uncertain, do not retry automatically":
+    "Таймаут при записи в 1С: статус записи неопределён, проверьте расписание перед повтором",
+  "1c middlelayer unavailable": "Прослойка 1С временно недоступна",
+  "auth service unavailable": "Сервис авторизации временно недоступен",
+  "user service unavailable": "Сервис сотрудников временно недоступен",
+  "realtime service unavailable": "Сервис обновлений временно недоступен",
+};
+
+function statusFallbackMessageRu(status: number): string {
+  switch (status) {
+    case 400:
+      return "Некорректные данные запроса";
+    case 401:
+      return "Требуется авторизация";
+    case 403:
+      return "Недостаточно прав для выполнения действия";
+    case 404:
+      return "Запись не найдена или недоступна";
+    case 409:
+      return "Конфликт данных — обновите страницу и повторите попытку";
+    case 410:
+      return "Ссылка недействительна или устарела";
+    case 429:
+      return "Слишком много запросов — подождите немного";
+    case 501:
+      return "Интеграция не подключена для этой клиники";
+    case 502:
+    case 503:
+    case 504:
+      return "Сервис временно недоступен — попробуйте позже";
+    default:
+      return status >= 500
+        ? "Внутренняя ошибка сервера — попробуйте позже"
+        : `Не удалось выполнить запрос (код ${status})`;
+  }
+}
+
+/**
+ * CRM-23: translates technical/English server error payloads into Russian user-facing text.
+ * Russian domain messages from the backend are preserved verbatim.
+ */
+export function localizeApiErrorMessage(
+  status: number,
+  errPayload: RawErrorPayload,
+): string {
+  const raw = errPayload.error?.trim() ?? "";
+  if (raw && CYRILLIC_RE.test(raw)) {
+    return raw;
+  }
+  if (raw) {
+    const exactMatch = RAW_ENGLISH_MESSAGES_RU[raw.toLowerCase()];
+    if (exactMatch) {
+      return exactMatch;
+    }
+  }
+  if (errPayload.code) {
+    const byCode = ERROR_CODE_MESSAGES_RU[errPayload.code];
+    if (byCode) {
+      return byCode;
+    }
+  }
+  return statusFallbackMessageRu(status);
+}
+
 async function requestJSON<T>(
   url: string,
   init: RequestInit = {},
@@ -113,11 +234,23 @@ async function requestJSON<T>(
     headers.set("Content-Type", "application/json");
   }
 
-  const res = await fetch(url, {
-    credentials: "include",
-    ...init,
-    headers,
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      credentials: "include",
+      ...init,
+      headers,
+    });
+  } catch (err) {
+    throw new ApiError(
+      "Не удалось подключиться к серверу. Проверьте соединение.",
+      0,
+      {
+        code: "network_error",
+        rawDetail: err instanceof Error ? err.message : String(err),
+      },
+    );
+  }
 
   let payload: unknown = null;
   const text = await res.text();
@@ -135,13 +268,8 @@ async function requestJSON<T>(
       unauthorizedHandler?.();
     }
     const errPayload = (payload ?? {}) as RawErrorPayload;
-    const message =
-      errPayload.error ||
-      (res.status === 401
-        ? "Требуется авторизация"
-        : res.status === 403
-          ? "Недостаточно прав для выполнения действия"
-          : `Ошибка запроса (HTTP ${res.status})`);
+    const message = localizeApiErrorMessage(res.status, errPayload);
+    const rawTrimmed = errPayload.error?.trim();
     throw new ApiError(message, res.status, {
       code: errPayload.code,
       warming: errPayload.warming,
@@ -149,6 +277,7 @@ async function requestJSON<T>(
       previousCancelled: errPayload.previous_cancelled,
       cancelledExternalRef: errPayload.cancelled_external_ref,
       field: errPayload.field,
+      rawDetail: rawTrimmed && rawTrimmed !== message ? rawTrimmed : undefined,
     });
   }
 
@@ -268,6 +397,10 @@ export interface ListLeadsParams {
   organizationId?: string;
   /** "" — все, "me", "none" или id сотрудника. */
   assignee?: string;
+  /** "new" | "old" | "updated" | "amount" | "callback". */
+  sort?: string;
+  limit?: number;
+  offset?: number;
 }
 
 export async function listLeads(
@@ -288,6 +421,15 @@ export async function listLeads(
   }
   if (params.assignee) {
     qs.set("assignee", params.assignee);
+  }
+  if (params.sort && params.sort !== "new") {
+    qs.set("sort", params.sort);
+  }
+  if (typeof params.limit === "number") {
+    qs.set("limit", String(params.limit));
+  }
+  if (typeof params.offset === "number" && params.offset > 0) {
+    qs.set("offset", String(params.offset));
   }
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
   return requestJSON<LeadListResponse>(`/api/leads${suffix}`);
@@ -505,9 +647,50 @@ export async function updateContact(
   );
 }
 
-export async function listTasks(): Promise<TaskDTO[]> {
-  const data = await requestJSON<{ items: TaskDTO[] }>("/api/tasks");
-  return data.items ?? [];
+export interface ListTasksParams {
+  status?: "all" | "open" | "done";
+  assignee?: string;
+  q?: string;
+  organizationId?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export async function listTasksPage(
+  params: ListTasksParams = {},
+): Promise<TaskListResponse> {
+  const qs = new URLSearchParams();
+  if (params.status && params.status !== "all") {
+    qs.set("status", params.status);
+  }
+  if (params.assignee) {
+    qs.set("assignee", params.assignee);
+  }
+  if (params.q && params.q.trim()) {
+    qs.set("q", params.q.trim());
+  }
+  if (params.organizationId && params.organizationId.trim()) {
+    qs.set("organization_id", params.organizationId.trim());
+  }
+  if (typeof params.limit === "number") {
+    qs.set("limit", String(params.limit));
+  }
+  if (typeof params.offset === "number" && params.offset > 0) {
+    qs.set("offset", String(params.offset));
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const data = await requestJSON<TaskListResponse>(`/api/tasks${suffix}`);
+  return {
+    items: data.items ?? [],
+    counts: data.counts,
+    overdue_count: data.overdue_count,
+    page: data.page,
+  };
+}
+
+export async function listTasks(params: ListTasksParams = {}): Promise<TaskDTO[]> {
+  const data = await listTasksPage(params);
+  return data.items;
 }
 
 export async function getTask(id: string): Promise<TaskDTO> {
@@ -582,6 +765,8 @@ export interface ListDialogsParams {
   status?: DialogStateFilter;
   q?: string;
   organizationId?: string;
+  limit?: number;
+  offset?: number;
 }
 
 export async function listDialogs(
@@ -599,6 +784,12 @@ export async function listDialogs(
   }
   if (params.organizationId && params.organizationId.trim()) {
     qs.set("organization_id", params.organizationId.trim());
+  }
+  if (typeof params.limit === "number") {
+    qs.set("limit", String(params.limit));
+  }
+  if (typeof params.offset === "number" && params.offset > 0) {
+    qs.set("offset", String(params.offset));
   }
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
   return requestJSON<DialogListResponse>(`/api/dialogs${suffix}`);
@@ -662,7 +853,7 @@ export async function releaseDialog(
  */
 export async function fetchNeedOperatorDialogsCount(): Promise<number | null> {
   try {
-    const res = await fetch("/api/dialogs?status=need_operator", {
+    const res = await fetch("/api/dialogs?status=need_operator&limit=1", {
       credentials: "include",
     });
     if (!res.ok) return null;

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -29,7 +30,9 @@ type TaskStore interface {
 	GetUserByID(ctx context.Context, arg sqlc.GetUserByIDParams) (sqlc.User, error)
 	GetProjectByID(ctx context.Context, arg sqlc.GetProjectByIDParams) (sqlc.Project, error)
 	GetLeadByID(ctx context.Context, arg sqlc.GetLeadByIDParams) (sqlc.Lead, error)
-	ListTasksWithRefsByOrgAndScopes(ctx context.Context, arg sqlc.ListTasksWithRefsByOrgAndScopesParams) ([]sqlc.ListTasksWithRefsByOrgAndScopesRow, error)
+	ListTasksWithRefsFiltered(ctx context.Context, arg sqlc.ListTasksWithRefsFilteredParams) ([]sqlc.ListTasksWithRefsFilteredRow, error)
+	CountTasksFiltered(ctx context.Context, arg sqlc.CountTasksFilteredParams) (int64, error)
+	SummarizeTasksByOrgAndScopes(ctx context.Context, arg sqlc.SummarizeTasksByOrgAndScopesParams) (sqlc.SummarizeTasksByOrgAndScopesRow, error)
 	GetTaskWithRefsByIDAndScopes(ctx context.Context, arg sqlc.GetTaskWithRefsByIDAndScopesParams) (sqlc.GetTaskWithRefsByIDAndScopesRow, error)
 	CreateTask(ctx context.Context, arg sqlc.CreateTaskParams) (sqlc.Task, error)
 	UpdateTaskInScopes(ctx context.Context, arg sqlc.UpdateTaskInScopesParams) (sqlc.Task, error)
@@ -78,6 +81,34 @@ type UpdateTaskInput struct {
 	IsDone        *bool
 }
 
+// TaskCounts summarizes task counters across the caller's visible scope (independent of pagination/filters).
+type TaskCounts struct {
+	Total   int `json:"total"`
+	Open    int `json:"open"`
+	Done    int `json:"done"`
+	MyOpen  int `json:"my_open"`
+	Overdue int `json:"overdue"`
+}
+
+// TaskListResult is returned by GET /api/tasks.
+type TaskListResult struct {
+	Items        []TaskDTO  `json:"items"`
+	Counts       TaskCounts `json:"counts"`
+	OverdueCount int        `json:"overdue_count"`
+	Page         PageMeta   `json:"page"`
+}
+
+// ListTasksFilter configures GET /api/tasks filtering and pagination.
+type ListTasksFilter struct {
+	RequestedOrgID string
+	Status         string // "" / "all" | "open" | "done"
+	Assignee       string // "" | "none" | "me" | UUID
+	Query          string
+	Limit          int
+	HasLimit       bool
+	Offset         int
+}
+
 // TaskService enforces strict tenant isolation and scope separation (clinic vs internal).
 //
 // Visibility rules:
@@ -87,11 +118,15 @@ type UpdateTaskInput struct {
 //   - topmd_support: forbidden.
 type TaskService struct {
 	store TaskStore
+	now   func() time.Time
 }
 
 // NewTaskService creates a TaskService.
 func NewTaskService(store TaskStore) *TaskService {
-	return &TaskService{store: store}
+	return &TaskService{
+		store: store,
+		now:   func() time.Time { return time.Now().UTC() },
+	}
 }
 
 // IsValidTaskScope reports whether scope is clinic or internal.
@@ -134,34 +169,179 @@ func (s *TaskService) visibleTaskOrgs(ctx context.Context, p Principal, requeste
 	}
 }
 
-// ListTasks returns tasks visible to principal.
-func (s *TaskService) ListTasks(ctx context.Context, p Principal, requestedOrgID string) ([]TaskDTO, error) {
+// ListTasks returns filtered and paginated tasks visible to principal along with summary counters.
+func (s *TaskService) ListTasks(ctx context.Context, p Principal, filter ListTasksFilter) (TaskListResult, error) {
 	if s.store == nil {
-		return nil, ErrUnauthorized
+		return TaskListResult{}, ErrUnauthorized
 	}
 	scopes, err := visibleTaskScopes(p.Role)
 	if err != nil {
-		return nil, err
-	}
-	orgIDs, err := s.visibleTaskOrgs(ctx, p, requestedOrgID)
-	if err != nil {
-		return nil, err
+		return TaskListResult{}, err
 	}
 
-	out := make([]TaskDTO, 0)
+	statusFilter := strings.ToLower(strings.TrimSpace(filter.Status))
+	switch statusFilter {
+	case "", "all":
+		statusFilter = ""
+	case "open", "done":
+	default:
+		return TaskListResult{}, fmt.Errorf("%w: invalid status", ErrBadRequest)
+	}
+
+	limit, offset, err := NormalizePageParams(filter.Limit, filter.Offset, filter.HasLimit)
+	if err != nil {
+		return TaskListResult{}, err
+	}
+
+	query := strings.TrimSpace(filter.Query)
+
+	var myUserID, myFullName string
+	if p.UserID.Valid {
+		myUserID = FormatUUID(p.UserID)
+		if user, uErr := s.store.GetUserByID(ctx, sqlc.GetUserByIDParams{
+			ID:             p.UserID,
+			OrganizationID: p.OrganizationID,
+		}); uErr == nil {
+			myFullName = strings.TrimSpace(user.FullName)
+		}
+	}
+
+	assigneeRaw := strings.ToLower(strings.TrimSpace(filter.Assignee))
+	var assigneeFilter, assigneeLabelFallback string
+	switch assigneeRaw {
+	case "", "all":
+		assigneeFilter = ""
+	case "none":
+		assigneeFilter = "none"
+	case "me":
+		if !p.UserID.Valid {
+			return TaskListResult{}, fmt.Errorf("%w: assignee=me requires a user", ErrBadRequest)
+		}
+		assigneeFilter = myUserID
+		assigneeLabelFallback = myFullName
+	default:
+		parsed, parseErr := ParseUUID(assigneeRaw)
+		if parseErr != nil {
+			return TaskListResult{}, fmt.Errorf("%w: invalid assignee", ErrBadRequest)
+		}
+		assigneeFilter = FormatUUID(parsed)
+	}
+
+	orgIDs, err := s.visibleTaskOrgs(ctx, p, filter.RequestedOrgID)
+	if err != nil {
+		return TaskListResult{}, err
+	}
+
+	nowAt := time.Now().UTC()
+	if s.now != nil {
+		nowAt = s.now().UTC()
+	}
+	nowTS := pgtype.Timestamptz{Time: nowAt, Valid: true}
+
+	var (
+		counts        TaskCounts
+		filteredTotal int
+	)
 	for _, orgID := range orgIDs {
-		rows, err := s.store.ListTasksWithRefsByOrgAndScopes(ctx, sqlc.ListTasksWithRefsByOrgAndScopesParams{
+		sumRow, err := s.store.SummarizeTasksByOrgAndScopes(ctx, sqlc.SummarizeTasksByOrgAndScopesParams{
+			MyUserID:       myUserID,
+			MyFullName:     myFullName,
+			NowAt:          nowTS,
 			OrganizationID: orgID,
 			Scopes:         scopes,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("list tasks for org %s: %w", orgID, err)
+			return TaskListResult{}, fmt.Errorf("summarize tasks for org %s: %w", orgID, err)
 		}
-		for _, r := range rows {
-			out = append(out, taskRefsRowToDTO(sqlc.GetTaskWithRefsByIDAndScopesRow(r)))
+		counts.Total += int(sumRow.TotalCount)
+		counts.Open += int(sumRow.OpenCount)
+		counts.Done += int(sumRow.DoneCount)
+		counts.MyOpen += int(sumRow.MyOpenCount)
+		counts.Overdue += int(sumRow.OverdueCount)
+
+		cnt, err := s.store.CountTasksFiltered(ctx, sqlc.CountTasksFilteredParams{
+			OrganizationID:        orgID,
+			Scopes:                scopes,
+			StatusFilter:          statusFilter,
+			AssigneeFilter:        assigneeFilter,
+			AssigneeLabelFallback: assigneeLabelFallback,
+			Query:                 query,
+		})
+		if err != nil {
+			return TaskListResult{}, fmt.Errorf("count tasks for org %s: %w", orgID, err)
+		}
+		filteredTotal += int(cnt)
+	}
+
+	multiOrg := len(orgIDs) > 1
+	rowLimit := int32(limit)
+	rowOffset := int32(offset)
+	if multiOrg {
+		rowLimit = MultiOrgFetchLimit(limit, offset)
+		rowOffset = 0
+	}
+
+	out := make([]TaskDTO, 0)
+	if offset < filteredTotal {
+		for _, orgID := range orgIDs {
+			rows, err := s.store.ListTasksWithRefsFiltered(ctx, sqlc.ListTasksWithRefsFilteredParams{
+				OrganizationID:        orgID,
+				Scopes:                scopes,
+				StatusFilter:          statusFilter,
+				AssigneeFilter:        assigneeFilter,
+				AssigneeLabelFallback: assigneeLabelFallback,
+				Query:                 query,
+				RowLimit:              rowLimit,
+				RowOffset:             rowOffset,
+			})
+			if err != nil {
+				return TaskListResult{}, fmt.Errorf("list tasks for org %s: %w", orgID, err)
+			}
+			for _, r := range rows {
+				out = append(out, taskRefsRowToDTO(sqlc.GetTaskWithRefsByIDAndScopesRow(r)))
+			}
+		}
+
+		if multiOrg {
+			sort.Slice(out, func(i, j int) bool {
+				return taskSortLess(out[i], out[j])
+			})
+			if offset >= len(out) {
+				out = []TaskDTO{}
+			} else {
+				end := offset + limit
+				if end > len(out) {
+					end = len(out)
+				}
+				out = out[offset:end]
+			}
 		}
 	}
-	return out, nil
+
+	return TaskListResult{
+		Items:        out,
+		Counts:       counts,
+		OverdueCount: counts.Overdue,
+		Page:         BuildPageMeta(limit, offset, filteredTotal, len(out)),
+	}, nil
+}
+
+func taskSortLess(a, b TaskDTO) bool {
+	if a.IsDone != b.IsDone {
+		return !a.IsDone
+	}
+	aHasDue := a.DueAt != nil
+	bHasDue := b.DueAt != nil
+	if aHasDue != bHasDue {
+		return aHasDue
+	}
+	if aHasDue && bHasDue && !a.DueAt.Equal(*b.DueAt) {
+		return a.DueAt.Before(*b.DueAt)
+	}
+	if !a.CreatedAt.Equal(b.CreatedAt) {
+		return a.CreatedAt.After(b.CreatedAt)
+	}
+	return a.ID > b.ID
 }
 
 // GetTask returns a single task visible to principal.

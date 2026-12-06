@@ -18,6 +18,7 @@ const SessionCookieName = "topmd_session"
 
 type errorResponse struct {
 	Error string `json:"error"`
+	Code  string `json:"code,omitempty"`
 }
 
 // AuthMiddleware verifies the session JWT from the HttpOnly cookie (or Authorization Bearer header)
@@ -104,7 +105,7 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	case errors.Is(err, service.ErrUnauthorized):
 		writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "unauthorized"})
 	case errors.Is(err, service.ErrSupportAccessDisabled):
-		writeJSON(w, http.StatusForbidden, errorResponse{Error: "support access is disabled for this organization"})
+		writeJSON(w, http.StatusForbidden, errorResponse{Error: "support access is disabled for this organization", Code: "support_access_disabled"})
 	case errors.Is(err, service.ErrForbidden):
 		writeJSON(w, http.StatusForbidden, errorResponse{Error: "forbidden"})
 	case errors.Is(err, service.ErrNotFound):

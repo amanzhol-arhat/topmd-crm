@@ -98,6 +98,8 @@ describe("AnalyticsPage", () => {
   it("shows an error when the summary cannot be loaded", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ error: "forbidden" }, 403)));
     render(<AnalyticsPage user={OPERATOR} />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("forbidden");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Недостаточно прав для выполнения действия",
+    );
   });
 });

@@ -56,7 +56,48 @@ WHERE l.organization_id = sqlc.arg(organization_id)
           )
       )
   )
-ORDER BY l.created_at DESC;
+-- CRM-23: серверная сортировка (sort_order: new | old | updated | amount | callback)
+-- и пагинация. Порядок обязан совпадать с service.leadSortLess (слияние организаций поддержки).
+ORDER BY
+  CASE WHEN sqlc.arg(sort_order)::text = 'old' THEN l.created_at END ASC,
+  CASE WHEN sqlc.arg(sort_order)::text = 'updated' THEN l.updated_at END DESC,
+  CASE WHEN sqlc.arg(sort_order)::text = 'amount' THEN l.amount_kzt END DESC,
+  CASE WHEN sqlc.arg(sort_order)::text = 'callback' THEN l.callback_at END ASC NULLS LAST,
+  l.created_at DESC,
+  l.id DESC
+LIMIT sqlc.arg(row_limit)::integer OFFSET sqlc.arg(row_offset)::integer;
+
+-- name: AggregateLeadsFiltered :many
+-- CRM-23: счётчики и суммы по этапам для тех же фильтров, что и ListLeadsWithContactFiltered,
+-- но по всей выборке (без пагинации) — шапка канбана и бейджи не зависят от загруженной страницы.
+SELECT l.status,
+       COUNT(*)::bigint AS lead_count,
+       COALESCE(SUM(l.amount_kzt), 0)::bigint AS amount_kzt
+FROM leads l
+JOIN contacts c ON c.id = l.contact_id AND c.organization_id = l.organization_id
+WHERE l.organization_id = sqlc.arg(organization_id)
+  AND (sqlc.arg(channel)::text = '' OR l.channel = sqlc.arg(channel)::text)
+  AND (sqlc.arg(status)::text = '' OR l.status = sqlc.arg(status)::text)
+  AND (
+      sqlc.arg(assignee_filter)::text = ''
+      OR (sqlc.arg(assignee_filter)::text = 'none' AND l.assignee_id IS NULL)
+      OR l.assignee_id::text = sqlc.arg(assignee_filter)::text
+  )
+  AND (
+      sqlc.arg(query)::text = ''
+      OR l.code ILIKE '%' || sqlc.arg(query)::text || '%'
+      OR l.need ILIKE '%' || sqlc.arg(query)::text || '%'
+      OR l.ai_summary ILIKE '%' || sqlc.arg(query)::text || '%'
+      OR (
+          sqlc.arg(search_pii)::boolean
+          AND (
+              c.display_name ILIKE '%' || sqlc.arg(query)::text || '%'
+              OR COALESCE(c.phone, '') ILIKE '%' || sqlc.arg(query)::text || '%'
+              OR COALESCE(c.ig_username, '') ILIKE '%' || sqlc.arg(query)::text || '%'
+          )
+      )
+  )
+GROUP BY l.status;
 
 -- name: LockLeadOrgSequence :exec
 SELECT pg_advisory_xact_lock(hashtext('leads_org:' || sqlc.arg(organization_id)::text))
