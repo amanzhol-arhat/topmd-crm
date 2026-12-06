@@ -152,6 +152,38 @@ func BuildIdempotencyKey(orgID, leadID, doctorID, date, slotTime string) string 
 	)
 }
 
+// BuildCancelIdempotencyKey constructs a deterministic idempotencyKey for cancelling a 1C appointment.
+func BuildCancelIdempotencyKey(orgID, leadID, appointmentID string) string {
+	clean := func(s string) string {
+		s = strings.TrimSpace(s)
+		s = strings.ReplaceAll(s, " ", "_")
+		return s
+	}
+	return fmt.Sprintf("crm:%s:%s:cancel:%s",
+		clean(orgID),
+		clean(leadID),
+		clean(appointmentID),
+	)
+}
+
+// BuildRescheduleBookIdempotencyKey constructs a deterministic idempotencyKey for the new booking
+// created during a reschedule, distinct from both the initial booking and the cancellation key.
+func BuildRescheduleBookIdempotencyKey(orgID, leadID, previousAppointmentID, doctorID, date, slotTime string) string {
+	clean := func(s string) string {
+		s = strings.TrimSpace(s)
+		s = strings.ReplaceAll(s, " ", "_")
+		return s
+	}
+	return fmt.Sprintf("crm:%s:%s:rebook:%s:%s:%s:%s",
+		clean(orgID),
+		clean(leadID),
+		clean(previousAppointmentID),
+		clean(doctorID),
+		clean(date),
+		clean(slotTime),
+	)
+}
+
 // EnsureBookingCommentMarkers guarantees that the comment sent to 1C contains both
 // "Booked via TopMDHealth" and "Запись через CRM".
 func EnsureBookingCommentMarkers(raw string) string {

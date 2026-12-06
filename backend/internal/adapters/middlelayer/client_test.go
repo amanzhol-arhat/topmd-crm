@@ -169,6 +169,39 @@ func TestFixturesClient_FullLifecycleAndIdempotency(t *testing.T) {
 			t.Fatalf("expected 10:00 slot to be freed after cancel")
 		}
 	}
+
+	// 10. Re-booking the freed slot with a new key (and even same key) creates a fresh appointment
+	rebookKey := middlelayer.BuildRescheduleBookIdempotencyKey("rakhat", "lead-1042", bookResp.AppointmentID, "doc-therapist-01", "2026-12-06", "10:00")
+	cancelKey := middlelayer.BuildCancelIdempotencyKey("rakhat", "lead-1042", bookResp.AppointmentID)
+	if rebookKey == key1 || rebookKey == cancelKey || cancelKey == key1 {
+		t.Fatalf("idempotency keys must be distinct: book=%q cancel=%q rebook=%q", key1, cancelKey, rebookKey)
+	}
+	rebooked, err := client.Book(ctx, middlelayer.BookRequest{
+		IdempotencyKey: rebookKey,
+		DoctorID:       "doc-therapist-01",
+		Date:           "2026-12-06",
+		Time:           "10:00",
+		PatientName:    "Айгуль Нурланова",
+		PatientPhone:   "+77015550134",
+		LeadID:         "lead-1042",
+		OrganizationID: "rakhat",
+	})
+	if err != nil {
+		t.Fatalf("re-book after cancel failed: %v", err)
+	}
+	if rebooked.Deduplicated || rebooked.AppointmentID == bookResp.AppointmentID {
+		t.Fatalf("expected fresh appointment after cancel, got %+v", rebooked)
+	}
+
+	// 11. Pre-seeded demo appointment L-1031 can be cancelled in fixtures mode
+	seededCancel, err := client.Cancel(ctx, middlelayer.CancelRequest{
+		AppointmentID:  "1c-rakhat-20261205-1031",
+		IdempotencyKey: middlelayer.BuildCancelIdempotencyKey("rakhat", "lead-1031", "1c-rakhat-20261205-1031"),
+		Reason:         "Перенос визита",
+	})
+	if err != nil || !seededCancel.OK || seededCancel.Status != "cancelled" {
+		t.Fatalf("expected seeded L-1031 appointment to cancel cleanly, got %+v, err=%v", seededCancel, err)
+	}
 }
 
 func TestHTTPClient_ContractAndErrorHandling(t *testing.T) {

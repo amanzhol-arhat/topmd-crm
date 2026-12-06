@@ -17,8 +17,9 @@ var defaultFixtureSlots = []string{
 
 // fixtureDataset is the demo 1C catalog of one clinic (organization_id).
 type fixtureDataset struct {
-	branches []Branch
-	doctors  []Doctor
+	branches     []Branch
+	doctors      []Doctor
+	appointments []Appointment
 	// seq is the starting appointment sequence (keeps demo external_ref values distinct per clinic).
 	seq int
 }
@@ -39,6 +40,22 @@ var fixtureDatasets = map[string]fixtureDataset{
 			{ID: "doc-pediatr-01", Name: "Сатпаева Айнур Ерлановна", Specialty: "Педиатр", BranchID: "tlendieva", BranchName: "Тлендиева", PriceKZT: 14000, DurationMin: 30},
 			{ID: "doc-derm-01", Name: "Касымбекова Динара Маратовна", Specialty: "Дерматолог", BranchID: "abaya-manasa", BranchName: "Абая — Манаса", PriceKZT: 10000, DurationMin: 30},
 			{ID: "doc-stomat-01", Name: "Ибрагимов Арман Талгатович", Specialty: "Стоматолог", BranchID: "abaya-manasa", BranchName: "Абая — Манаса", PriceKZT: 22000, DurationMin: 30},
+		},
+		appointments: []Appointment{
+			{
+				AppointmentID: "1c-rakhat-20261205-1031",
+				DoctorID:      "doc-stomat-01",
+				DoctorName:    "Ибрагимов Арман Талгатович",
+				BranchID:      "abaya-manasa",
+				BranchName:    "Абая — Манаса",
+				Date:          "2026-12-05",
+				Time:          "14:00",
+				Timezone:      TimezoneAlmaty,
+				PatientName:   "Тимур Искаков",
+				PatientPhone:  "+77019991031",
+				Status:        "booked",
+				Comment:       EnsureBookingCommentMarkers("Стоматолог-терапевт, лечение кариеса"),
+			},
 		},
 		seq: 1050,
 	},
@@ -113,6 +130,15 @@ func NewFixturesClientForOrg(orgID string) (*FixturesClient, error) {
 		byID[d.ID] = d
 	}
 
+	bookedSlots := make(map[string]string, len(dataset.appointments))
+	appointments := make(map[string]Appointment, len(dataset.appointments))
+	for _, appt := range dataset.appointments {
+		appointments[appt.AppointmentID] = appt
+		if appt.Status == "booked" {
+			bookedSlots[slotKey(appt.DoctorID, appt.Date, appt.Time)] = appt.AppointmentID
+		}
+	}
+
 	return &FixturesClient{
 		orgID:         id,
 		loc:           loc,
@@ -120,9 +146,9 @@ func NewFixturesClientForOrg(orgID string) (*FixturesClient, error) {
 		branches:      branches,
 		doctors:       doctors,
 		doctorsByID:   byID,
-		bookedSlots:   make(map[string]string),
+		bookedSlots:   bookedSlots,
 		byIdempotency: make(map[string]BookResponse),
-		appointments:  make(map[string]Appointment),
+		appointments:  appointments,
 		seq:           dataset.seq,
 	}, nil
 }
@@ -482,6 +508,11 @@ func (c *FixturesClient) Cancel(ctx context.Context, req CancelRequest) (CancelR
 		appt.Status = "cancelled"
 		c.appointments[apptID] = appt
 		delete(c.bookedSlots, slotKey(appt.DoctorID, appt.Date, appt.Time))
+		for k, resp := range c.byIdempotency {
+			if resp.AppointmentID == apptID {
+				delete(c.byIdempotency, k)
+			}
+		}
 	}
 
 	return CancelResponse{

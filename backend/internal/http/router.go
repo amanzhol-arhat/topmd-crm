@@ -153,6 +153,8 @@ func NewRouter(opts RouterOptions) http.Handler {
 					lr.Post("/leads/{id}/done", lh.Done)
 					lr.Post("/leads/{id}/nocall", lh.NoCall)
 					lr.Post("/leads/{id}/book", bh.BookLead)
+					lr.Post("/leads/{id}/booking/cancel", bh.CancelBooking)
+					lr.Post("/leads/{id}/booking/reschedule", bh.RescheduleBooking)
 
 					lr.Get("/1c/catalog", bh.Catalog)
 					lr.Get("/1c/slots", bh.Slots)
@@ -200,9 +202,13 @@ func spaFileServer(dir string) http.HandlerFunc {
 		clean := filepath.Clean(strings.TrimPrefix(r.URL.Path, "/"))
 		target := filepath.Join(dir, clean)
 		if info, err := os.Stat(target); err == nil && !info.IsDir() {
+			if clean == "index.html" {
+				w.Header().Set("Cache-Control", "no-cache")
+			}
 			fs.ServeHTTP(w, r)
 			return
 		}
+		w.Header().Set("Cache-Control", "no-cache")
 		http.ServeFile(w, r, indexPath)
 	}
 }

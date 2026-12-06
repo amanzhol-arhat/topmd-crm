@@ -391,11 +391,13 @@ func TestBookingHTTP_PerOrgFixturesIsolation(t *testing.T) {
 
 // recordingMiddlelayer is an httptest topmd-middlelayer that records every request it receives.
 type recordingMiddlelayer struct {
-	mu       sync.Mutex
-	srv      *httptest.Server
-	siteKeys []string
-	paths    []string
-	orgIDs   []string
+	mu              sync.Mutex
+	srv             *httptest.Server
+	siteKeys        []string
+	paths           []string
+	orgIDs          []string
+	idempotencyKeys []string
+	bookSeq         int
 }
 
 func newRecordingMiddlelayer(t *testing.T, orgID string) *recordingMiddlelayer {
@@ -405,6 +407,9 @@ func newRecordingMiddlelayer(t *testing.T, orgID string) *recordingMiddlelayer {
 		rm.mu.Lock()
 		rm.siteKeys = append(rm.siteKeys, r.Header.Get(middlelayer.HeaderSiteKey))
 		rm.paths = append(rm.paths, r.URL.Path)
+		if key := r.Header.Get(middlelayer.HeaderIdempotencyKey); key != "" {
+			rm.idempotencyKeys = append(rm.idempotencyKeys, key)
+		}
 		rm.mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
@@ -423,9 +428,19 @@ func newRecordingMiddlelayer(t *testing.T, orgID string) *recordingMiddlelayer {
 			var req middlelayer.BookRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			rm.mu.Lock()
+			rm.bookSeq++
+			seq := rm.bookSeq
 			rm.orgIDs = append(rm.orgIDs, req.OrganizationID)
 			rm.mu.Unlock()
-			_ = json.NewEncoder(w).Encode(middlelayer.BookResponse{OK: true, AppointmentID: "1c-" + orgID + "-http-1", Status: "booked"})
+			apptID := "1c-" + orgID + "-http-1"
+			if seq > 1 {
+				apptID = "1c-" + orgID + "-http-2"
+			}
+			_ = json.NewEncoder(w).Encode(middlelayer.BookResponse{OK: true, AppointmentID: apptID, Status: "booked"})
+		case "/api/site/cancel":
+			var req middlelayer.CancelRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(middlelayer.CancelResponse{OK: true, AppointmentID: req.AppointmentID, Status: "cancelled"})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -438,6 +453,12 @@ func (rm *recordingMiddlelayer) snapshot() (siteKeys, paths, orgIDs []string) {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 	return append([]string(nil), rm.siteKeys...), append([]string(nil), rm.paths...), append([]string(nil), rm.orgIDs...)
+}
+
+func (rm *recordingMiddlelayer) idempotencySnapshot() []string {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	return append([]string(nil), rm.idempotencyKeys...)
 }
 
 func TestBookingHTTP_PerOrgHTTPRouting(t *testing.T) {
@@ -547,4 +568,183 @@ func TestBookingHTTP_PerOrgHTTPRouting(t *testing.T) {
 			t.Fatalf("expected 0 audit_logs, got %d", len(store.auditLogs))
 		}
 	})
+}
+
+func TestBookingHTTP_DuplicateGuardCancelAndReschedule(t *testing.T) {
+	router, store := newBookingTestRouter(t, middlelayer.NewFixturesRegistry())
+
+	rakhatCookie := loginAs(t, router, "operator@rakhat.kz", testPassword)
+	nddaCookie := loginAs(t, router, "operator@ndda.kz", testPassword)
+	supportCookie := loginAs(t, router, "support@topmd.kz", testPassword)
+	teamCookie := loginAs(t, router, "team@topmd.kz", testPassword)
+
+	const rakhatLead = "00000000-0000-4000-8000-000000000401"
+	const nddaLead = "00000000-0000-4000-8000-000000000411"
+
+	// 1. Cancel/Reschedule before any booking -> 409 no_active_booking
+	rec := doBookingRequest(t, router, rakhatCookie, http.MethodPost, "/api/leads/"+rakhatLead+"/booking/cancel", `{}`)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "no_active_booking") {
+		t.Fatalf("cancel without booking expected 409 no_active_booking, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Book initial slot
+	rec = doBookingRequest(t, router, rakhatCookie, http.MethodPost, "/api/leads/"+rakhatLead+"/book",
+		`{"doctor_id":"doc-therapist-01","date":"2026-12-06","time":"09:30"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("initial book expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var initialBook service.BookLeadResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &initialBook)
+	firstRef := *initialBook.Lead.ExternalRef
+
+	// 3. Duplicate booking on the same lead -> 409 already_booked
+	rec = doBookingRequest(t, router, rakhatCookie, http.MethodPost, "/api/leads/"+rakhatLead+"/book",
+		`{"doctor_id":"doc-cardio-01","date":"2026-12-06","time":"11:00"}`)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "already_booked") {
+		t.Fatalf("duplicate book expected 409 already_booked, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Reschedule -> 200 OK, new external_ref, audit action lead.reschedule_1c, old slot freed
+	rec = doBookingRequest(t, router, rakhatCookie, http.MethodPost, "/api/leads/"+rakhatLead+"/booking/reschedule",
+		`{"doctor_id":"doc-cardio-01","date":"2026-12-06","time":"11:00","reason":"Удобнее позже"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reschedule expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var reschedRes service.RescheduleBookingResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &reschedRes); err != nil {
+		t.Fatalf("decode reschedule result: %v", err)
+	}
+	if reschedRes.PreviousExternalRef != firstRef || reschedRes.Lead.ExternalRef == nil || *reschedRes.Lead.ExternalRef == firstRef {
+		t.Fatalf("unexpected external_ref after reschedule: prev=%q new=%v", reschedRes.PreviousExternalRef, reschedRes.Lead.ExternalRef)
+	}
+	if reschedRes.AuditLog.Action != service.ActionLeadReschedule1C {
+		t.Fatalf("expected audit action %s, got %s", service.ActionLeadReschedule1C, reschedRes.AuditLog.Action)
+	}
+
+	// Verify old 09:30 slot for doc-therapist-01 is free again
+	rec = doBookingRequest(t, router, rakhatCookie, http.MethodGet, "/api/1c/slots?doctor=doc-therapist-01&date=2026-12-06", "")
+	var oldDocSlots middlelayer.SlotsResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &oldDocSlots)
+	for _, sl := range oldDocSlots.Slots {
+		if sl.Start == "09:30" && !sl.Available {
+			t.Fatalf("expected old slot 09:30 to be freed after reschedule")
+		}
+	}
+
+	// 5. Cancel booking with target_status=cb -> 200 OK, external_ref cleared, status=cb, audit action lead.cancel_1c
+	rec = doBookingRequest(t, router, rakhatCookie, http.MethodPost, "/api/leads/"+rakhatLead+"/booking/cancel",
+		`{"reason":"Пациент передумал","target_status":"cb"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cancel expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var cancelRes service.CancelBookingResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &cancelRes); err != nil {
+		t.Fatalf("decode cancel result: %v", err)
+	}
+	if cancelRes.Lead.Status != service.LeadStatusCB || cancelRes.Lead.ExternalRef != nil {
+		t.Fatalf("expected status=cb and nil external_ref, got status=%s ref=%v", cancelRes.Lead.Status, cancelRes.Lead.ExternalRef)
+	}
+	if cancelRes.AuditLog.Action != service.ActionLeadCancel1C {
+		t.Fatalf("expected audit action %s, got %s", service.ActionLeadCancel1C, cancelRes.AuditLog.Action)
+	}
+
+	// 6. After cancel, booking again succeeds
+	rec = doBookingRequest(t, router, rakhatCookie, http.MethodPost, "/api/leads/"+rakhatLead+"/book",
+		`{"doctor_id":"doc-therapist-01","date":"2026-12-06","time":"09:30"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("re-book after cancel expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 7. Tenant isolation: rakhat operator cannot cancel/reschedule NDDA lead (and vice versa) -> 404
+	for _, tc := range []struct {
+		name   string
+		cookie *http.Cookie
+		path   string
+		body   string
+	}{
+		{"rakhat cancels ndda", rakhatCookie, "/api/leads/" + nddaLead + "/booking/cancel", `{}`},
+		{"rakhat reschedules ndda", rakhatCookie, "/api/leads/" + nddaLead + "/booking/reschedule", `{"doctor_id":"doc-therapist-01","date":"2026-12-06","time":"10:00"}`},
+		{"ndda cancels rakhat", nddaCookie, "/api/leads/" + rakhatLead + "/booking/cancel", `{}`},
+		{"ndda reschedules rakhat", nddaCookie, "/api/leads/" + rakhatLead + "/booking/reschedule", `{"doctor_id":"ndda-doc-neuro-01","date":"2026-12-06","time":"10:00"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doBookingRequest(t, router, tc.cookie, http.MethodPost, tc.path, tc.body)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("%s: expected 404, got %d: %s", tc.name, rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// 8. RBAC: support & team -> 403
+	for _, tc := range []struct {
+		name   string
+		cookie *http.Cookie
+		path   string
+		body   string
+	}{
+		{"support cancel", supportCookie, "/api/leads/" + rakhatLead + "/booking/cancel", `{}`},
+		{"support reschedule", supportCookie, "/api/leads/" + rakhatLead + "/booking/reschedule", `{"doctor_id":"doc-therapist-01","date":"2026-12-06","time":"10:00"}`},
+		{"team cancel", teamCookie, "/api/leads/" + rakhatLead + "/booking/cancel", `{}`},
+		{"team reschedule", teamCookie, "/api/leads/" + rakhatLead + "/booking/reschedule", `{"doctor_id":"doc-therapist-01","date":"2026-12-06","time":"10:00"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doBookingRequest(t, router, tc.cookie, http.MethodPost, tc.path, tc.body)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("%s: expected 403, got %d: %s", tc.name, rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// Audit log contains book, reschedule, cancel, and re-book entries
+	if len(store.auditLogs) != 4 {
+		t.Fatalf("expected 4 audit logs (book, reschedule, cancel, book), got %d: %+v", len(store.auditLogs), store.auditLogs)
+	}
+}
+
+func TestBookingHTTP_RescheduleHTTPRoutingAndIdempotencyKeys(t *testing.T) {
+	rakhatML := newRecordingMiddlelayer(t, "rakhat")
+	nddaML := newRecordingMiddlelayer(t, "ndda")
+
+	registry, err := middlelayer.NewHTTPRegistryFromEnv([]string{
+		"MIDDLEWARE_URL_RAKHAT=" + rakhatML.srv.URL,
+		"SITE_API_KEY_RAKHAT=rakhat-site-key",
+		"MIDDLEWARE_URL_NDDA=" + nddaML.srv.URL,
+		"SITE_API_KEY_NDDA=ndda-site-key",
+	}, middlelayer.HTTPRegistryOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatalf("NewHTTPRegistryFromEnv: %v", err)
+	}
+	router, _ := newBookingTestRouter(t, registry)
+	rakhatCookie := loginAs(t, router, "operator@rakhat.kz", testPassword)
+
+	const rakhatLead = "00000000-0000-4000-8000-000000000401"
+	rec := doBookingRequest(t, router, rakhatCookie, http.MethodPost, "/api/leads/"+rakhatLead+"/book",
+		`{"doctor_id":"rakhat-doc-1","date":"2026-12-06","time":"10:00"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("book expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doBookingRequest(t, router, rakhatCookie, http.MethodPost, "/api/leads/"+rakhatLead+"/booking/reschedule",
+		`{"doctor_id":"rakhat-doc-1","date":"2026-12-07","time":"10:00","reason":"Перенос"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reschedule expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	_, paths, _ := rakhatML.snapshot()
+	wantPaths := []string{"/api/site/book", "/api/site/cancel", "/api/site/book"}
+	if len(paths) != len(wantPaths) {
+		t.Fatalf("expected paths %v, got %v", wantPaths, paths)
+	}
+	for i := range wantPaths {
+		if paths[i] != wantPaths[i] {
+			t.Fatalf("path[%d] = %q, want %q", i, paths[i], wantPaths[i])
+		}
+	}
+	keys := rakhatML.idempotencySnapshot()
+	if len(keys) != 3 || keys[0] == keys[1] || keys[1] == keys[2] || keys[0] == keys[2] {
+		t.Fatalf("expected 3 distinct Idempotency-Key headers across book/cancel/rebook, got %v", keys)
+	}
+	if _, nddaPaths, _ := nddaML.snapshot(); len(nddaPaths) != 0 {
+		t.Fatalf("rakhat reschedule leaked requests to ndda middlelayer: %v", nddaPaths)
+	}
 }

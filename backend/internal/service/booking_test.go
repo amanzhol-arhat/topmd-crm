@@ -263,11 +263,15 @@ func (s *fakeBookingStore) CreateAuditLog(_ context.Context, arg sqlc.CreateAudi
 }
 
 type stubMiddlelayerClient struct {
-	bookCalls int
-	readCalls int
-	lastReq   middlelayer.BookRequest
-	bookResp  middlelayer.BookResponse
-	bookErr   error
+	bookCalls      int
+	cancelCalls    int
+	readCalls      int
+	lastReq        middlelayer.BookRequest
+	lastCancelReq  middlelayer.CancelRequest
+	bookResp       middlelayer.BookResponse
+	bookErr        error
+	cancelResp     middlelayer.CancelResponse
+	cancelErr      error
 }
 
 func (c *stubMiddlelayerClient) GetCatalog(context.Context, middlelayer.CatalogFilter) (middlelayer.CatalogResponse, error) {
@@ -290,8 +294,17 @@ func (c *stubMiddlelayerClient) Book(_ context.Context, req middlelayer.BookRequ
 	return c.bookResp, c.bookErr
 }
 
-func (c *stubMiddlelayerClient) Cancel(context.Context, middlelayer.CancelRequest) (middlelayer.CancelResponse, error) {
-	return middlelayer.CancelResponse{OK: true}, nil
+func (c *stubMiddlelayerClient) Cancel(_ context.Context, req middlelayer.CancelRequest) (middlelayer.CancelResponse, error) {
+	c.cancelCalls++
+	c.lastCancelReq = req
+	if c.cancelErr != nil {
+		return middlelayer.CancelResponse{}, c.cancelErr
+	}
+	resp := c.cancelResp
+	if !resp.OK && resp.Status == "" {
+		resp = middlelayer.CancelResponse{OK: true, AppointmentID: req.AppointmentID, Status: "cancelled"}
+	}
+	return resp, nil
 }
 
 func (c *stubMiddlelayerClient) GetAppointments(context.Context, string) (middlelayer.AppointmentsResponse, error) {
@@ -471,6 +484,322 @@ func TestBookingService_BookLead(t *testing.T) {
 		}
 		if store.leads[service.FormatUUID(rakhatLeadID)].Status != service.LeadStatusNew {
 			t.Fatalf("expected lead status to remain new after rollback")
+		}
+	})
+
+	t.Run("blocks duplicate 1C booking when external_ref is already set without calling 1C", func(t *testing.T) {
+		for _, status := range []string{service.LeadStatusDone, service.LeadStatusWork} {
+			t.Run("status="+status, func(t *testing.T) {
+				store := newFakeBookingStore(t)
+				existingRef := "1c-rakhat-20261206-9999"
+				lead := store.leads[service.FormatUUID(rakhatLeadID)]
+				lead.Status = status
+				lead.ExternalRef = &existingRef
+				store.leads[service.FormatUUID(rakhatLeadID)] = lead
+
+				stub := &stubMiddlelayerClient{}
+				svc := service.NewBookingService(store, store, rakhatOnly(stub), nil)
+
+				_, err := svc.BookLead(context.Background(), rakhatOp, rakhatLeadID, service.BookLeadInput{
+					DoctorID: "doc-therapist-01",
+					Date:     "2026-12-06",
+					Time:     "10:00",
+				})
+				if !errors.Is(err, service.ErrAlreadyBooked) {
+					t.Fatalf("expected ErrAlreadyBooked, got %v", err)
+				}
+				if stub.bookCalls != 0 {
+					t.Fatalf("expected 0 middlelayer calls on duplicate booking, got %d", stub.bookCalls)
+				}
+				if len(store.auditLogs) != 0 {
+					t.Fatalf("expected 0 audit logs on duplicate booking, got %d", len(store.auditLogs))
+				}
+			})
+		}
+	})
+}
+
+func TestBookingService_CancelAndReschedule(t *testing.T) {
+	rakhatOp := service.Principal{
+		UserID:         mustUUID(t, "00000000-0000-4000-8000-000000000101"),
+		OrganizationID: "rakhat",
+		Role:           service.RoleClinicOperator,
+	}
+	nddaOp := service.Principal{
+		UserID:         mustUUID(t, "00000000-0000-4000-8000-000000000103"),
+		OrganizationID: "ndda",
+		Role:           service.RoleClinicOperator,
+	}
+	supportUser := service.Principal{
+		UserID:         mustUUID(t, "00000000-0000-4000-8000-000000000105"),
+		OrganizationID: "topmd_internal",
+		Role:           service.RoleTopMDSupport,
+	}
+	teamUser := service.Principal{
+		UserID:         mustUUID(t, "00000000-0000-4000-8000-000000000104"),
+		OrganizationID: "topmd_internal",
+		Role:           service.RoleTopMDTeam,
+	}
+	rakhatLeadID := mustUUID(t, "00000000-0000-4000-8000-000000000401")
+	nddaLeadID := mustUUID(t, "00000000-0000-4000-8000-000000000411")
+
+	t.Run("cancel clears external_ref, transitions done to work/target, logs event & audit without PII, and allows re-booking", func(t *testing.T) {
+		store := newFakeBookingStore(t)
+		fixtures := middlelayer.NewFixturesClient()
+		var logBuf bytes.Buffer
+		svc := service.NewBookingService(store, store, rakhatOnly(fixtures), slog.New(slog.NewJSONHandler(&logBuf, nil)))
+
+		booked, err := svc.BookLead(context.Background(), rakhatOp, rakhatLeadID, service.BookLeadInput{
+			DoctorID: "doc-therapist-01",
+			Date:     "2026-12-06",
+			Time:     "10:00",
+		})
+		if err != nil {
+			t.Fatalf("initial BookLead: %v", err)
+		}
+		oldRef := *booked.Lead.ExternalRef
+
+		cancelled, err := svc.CancelBooking(context.Background(), rakhatOp, rakhatLeadID, service.CancelBookingInput{
+			Reason:       "Ошибочно выбрали врача",
+			TargetStatus: service.LeadStatusCB,
+		})
+		if err != nil {
+			t.Fatalf("CancelBooking: %v", err)
+		}
+		if cancelled.Lead.Status != service.LeadStatusCB {
+			t.Fatalf("expected status cb, got %s", cancelled.Lead.Status)
+		}
+		if cancelled.Lead.ExternalRef != nil {
+			t.Fatalf("expected external_ref cleared, got %v", *cancelled.Lead.ExternalRef)
+		}
+		if cancelled.CancelledExternalRef != oldRef {
+			t.Fatalf("expected cancelled_external_ref %q, got %q", oldRef, cancelled.CancelledExternalRef)
+		}
+		if cancelled.AuditLog.Action != service.ActionLeadCancel1C {
+			t.Fatalf("expected audit action %s, got %s", service.ActionLeadCancel1C, cancelled.AuditLog.Action)
+		}
+		lastEvent := cancelled.Lead.Timeline[len(cancelled.Lead.Timeline)-1]
+		if lastEvent.Kind != "Отмена записи в 1С" || !strings.Contains(lastEvent.Body, oldRef) {
+			t.Fatalf("unexpected cancel timeline event: %+v", lastEvent)
+		}
+		if strings.Contains(logBuf.String(), "+77015550134") || strings.Contains(logBuf.String(), "Нурланова") {
+			t.Fatalf("PII leaked into logs: %s", logBuf.String())
+		}
+
+		// After cancel, the old slot is freed and re-booking succeeds.
+		rebooked, err := svc.BookLead(context.Background(), rakhatOp, rakhatLeadID, service.BookLeadInput{
+			DoctorID: "doc-therapist-01",
+			Date:     "2026-12-06",
+			Time:     "10:00",
+		})
+		if err != nil {
+			t.Fatalf("re-booking after cancel failed: %v", err)
+		}
+		if rebooked.Lead.ExternalRef == nil || *rebooked.Lead.ExternalRef == oldRef {
+			t.Fatalf("expected new external_ref after cancel+rebook, got %v", rebooked.Lead.ExternalRef)
+		}
+	})
+
+	t.Run("reschedule cancels old appointment and books new slot with distinct idempotencyKeys", func(t *testing.T) {
+		store := newFakeBookingStore(t)
+		stub := &stubMiddlelayerClient{
+			bookResp: middlelayer.BookResponse{
+				OK:            true,
+				AppointmentID: "1c-rakhat-new-2",
+				ExternalRef:   "1c-rakhat-new-2",
+				DoctorID:      "doc-cardio-01",
+				DoctorName:    "Нургалиев Кайрат Болатович",
+				BranchName:    "Жетысу",
+				Date:          "2026-12-07",
+				Time:          "11:00",
+			},
+		}
+		oldRef := "1c-rakhat-old-1"
+		lead := store.leads[service.FormatUUID(rakhatLeadID)]
+		lead.Status = service.LeadStatusDone
+		lead.ExternalRef = &oldRef
+		store.leads[service.FormatUUID(rakhatLeadID)] = lead
+
+		var logBuf bytes.Buffer
+		svc := service.NewBookingService(store, store, rakhatOnly(stub), slog.New(slog.NewJSONHandler(&logBuf, nil)))
+
+		res, err := svc.RescheduleBooking(context.Background(), rakhatOp, rakhatLeadID, service.RescheduleBookingInput{
+			DoctorID: "doc-cardio-01",
+			Date:     "2026-12-07",
+			Time:     "11:00",
+			Reason:   "Пациент попросил перенести на завтра",
+		})
+		if err != nil {
+			t.Fatalf("RescheduleBooking: %v", err)
+		}
+		if stub.cancelCalls != 1 || stub.bookCalls != 1 {
+			t.Fatalf("expected 1 cancel and 1 book call, got cancel=%d book=%d", stub.cancelCalls, stub.bookCalls)
+		}
+		if stub.lastCancelReq.AppointmentID != oldRef {
+			t.Fatalf("expected cancel of %q, got %q", oldRef, stub.lastCancelReq.AppointmentID)
+		}
+		if stub.lastCancelReq.IdempotencyKey == "" || stub.lastReq.IdempotencyKey == "" {
+			t.Fatalf("both cancel and book must pass non-empty idempotencyKey")
+		}
+		if stub.lastCancelReq.IdempotencyKey == stub.lastReq.IdempotencyKey {
+			t.Fatalf("cancel and book must use distinct idempotencyKeys: %q", stub.lastReq.IdempotencyKey)
+		}
+		if res.PreviousExternalRef != oldRef || res.Lead.ExternalRef == nil || *res.Lead.ExternalRef != "1c-rakhat-new-2" {
+			t.Fatalf("unexpected external_ref transition: prev=%q new=%v", res.PreviousExternalRef, res.Lead.ExternalRef)
+		}
+		if res.Lead.Status != service.LeadStatusDone {
+			t.Fatalf("expected status done after reschedule, got %s", res.Lead.Status)
+		}
+		if res.AuditLog.Action != service.ActionLeadReschedule1C {
+			t.Fatalf("expected audit action %s, got %s", service.ActionLeadReschedule1C, res.AuditLog.Action)
+		}
+		lastEvent := res.Lead.Timeline[len(res.Lead.Timeline)-1]
+		if lastEvent.Kind != "Перенос записи в 1С" || !strings.Contains(lastEvent.Body, oldRef) || !strings.Contains(lastEvent.Body, "1c-rakhat-new-2") {
+			t.Fatalf("unexpected reschedule timeline event: %+v", lastEvent)
+		}
+		if strings.Contains(logBuf.String(), "+77015550134") || strings.Contains(logBuf.String(), "Нурланова") {
+			t.Fatalf("PII leaked into logs: %s", logBuf.String())
+		}
+	})
+
+	t.Run("reschedule partial failure persists cancellation truthfully and does not retry Book", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			bookErr error
+			wantErr error
+		}{
+			{
+				name:    "new slot taken",
+				bookErr: &middlelayer.APIError{Err: middlelayer.ErrBookingRejected, StatusCode: 200, Code: "slot_taken", Message: "Время занято"},
+				wantErr: middlelayer.ErrBookingRejected,
+			},
+			{
+				name:    "book timeout uncertain",
+				bookErr: &middlelayer.APIError{Err: middlelayer.ErrBookTimeoutUncertain, StatusCode: 504, Code: "book_timeout_uncertain"},
+				wantErr: middlelayer.ErrBookTimeoutUncertain,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				store := newFakeBookingStore(t)
+				oldRef := "1c-rakhat-old-partial"
+				lead := store.leads[service.FormatUUID(rakhatLeadID)]
+				lead.Status = service.LeadStatusDone
+				lead.ExternalRef = &oldRef
+				store.leads[service.FormatUUID(rakhatLeadID)] = lead
+
+				stub := &stubMiddlelayerClient{bookErr: tc.bookErr}
+				svc := service.NewBookingService(store, store, rakhatOnly(stub), nil)
+
+				_, err := svc.RescheduleBooking(context.Background(), rakhatOp, rakhatLeadID, service.RescheduleBookingInput{
+					DoctorID: "doc-cardio-01",
+					Date:     "2026-12-07",
+					Time:     "11:00",
+				})
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("expected wrapped %v, got %v", tc.wantErr, err)
+				}
+				var partialErr *service.ReschedulePartialError
+				if !errors.As(err, &partialErr) || partialErr.CancelledExternalRef != oldRef {
+					t.Fatalf("expected ReschedulePartialError with %q, got %v", oldRef, err)
+				}
+				if stub.cancelCalls != 1 || stub.bookCalls != 1 {
+					t.Fatalf("expected 1 cancel and strictly 1 book call (no retry), got cancel=%d book=%d", stub.cancelCalls, stub.bookCalls)
+				}
+				updatedLead := store.leads[service.FormatUUID(rakhatLeadID)]
+				if updatedLead.ExternalRef != nil {
+					t.Fatalf("expected external_ref cleared after partial reschedule, got %v", *updatedLead.ExternalRef)
+				}
+				if updatedLead.Status != service.LeadStatusWork {
+					t.Fatalf("expected status work after partial reschedule, got %s", updatedLead.Status)
+				}
+				if len(store.auditLogs) != 1 || store.auditLogs[0].Action != service.ActionLeadCancel1C {
+					t.Fatalf("expected lead.cancel_1c audit log after partial reschedule, got %+v", store.auditLogs)
+				}
+			})
+		}
+	})
+
+	t.Run("reschedule cancel failure aborts before Book and leaves lead unchanged", func(t *testing.T) {
+		store := newFakeBookingStore(t)
+		oldRef := "1c-rakhat-keep"
+		lead := store.leads[service.FormatUUID(rakhatLeadID)]
+		lead.Status = service.LeadStatusDone
+		lead.ExternalRef = &oldRef
+		store.leads[service.FormatUUID(rakhatLeadID)] = lead
+
+		stub := &stubMiddlelayerClient{cancelErr: middlelayer.ErrUpstreamUnavailable}
+		svc := service.NewBookingService(store, store, rakhatOnly(stub), nil)
+
+		_, err := svc.RescheduleBooking(context.Background(), rakhatOp, rakhatLeadID, service.RescheduleBookingInput{
+			DoctorID: "doc-cardio-01",
+			Date:     "2026-12-07",
+			Time:     "11:00",
+		})
+		if !errors.Is(err, middlelayer.ErrUpstreamUnavailable) {
+			t.Fatalf("expected ErrUpstreamUnavailable, got %v", err)
+		}
+		if stub.cancelCalls != 1 || stub.bookCalls != 0 {
+			t.Fatalf("expected 1 cancel and 0 book calls, got cancel=%d book=%d", stub.cancelCalls, stub.bookCalls)
+		}
+		if got := store.leads[service.FormatUUID(rakhatLeadID)].ExternalRef; got == nil || *got != oldRef {
+			t.Fatalf("lead external_ref must stay unchanged when cancel fails")
+		}
+	})
+
+	t.Run("guards: no active booking, invalid target status, tenant isolation, RBAC, unconfigured clinic", func(t *testing.T) {
+		store := newFakeBookingStore(t)
+		stub := &stubMiddlelayerClient{}
+		svc := service.NewBookingService(store, store, rakhatOnly(stub), nil)
+
+		// Lead without external_ref -> ErrNoActiveBooking
+		if _, err := svc.CancelBooking(context.Background(), rakhatOp, rakhatLeadID, service.CancelBookingInput{}); !errors.Is(err, service.ErrNoActiveBooking) {
+			t.Fatalf("CancelBooking without external_ref: expected ErrNoActiveBooking, got %v", err)
+		}
+		if _, err := svc.RescheduleBooking(context.Background(), rakhatOp, rakhatLeadID, service.RescheduleBookingInput{
+			DoctorID: "doc-therapist-01", Date: "2026-12-07", Time: "10:00",
+		}); !errors.Is(err, service.ErrNoActiveBooking) {
+			t.Fatalf("RescheduleBooking without external_ref: expected ErrNoActiveBooking, got %v", err)
+		}
+
+		// target_status=done on cancel -> ErrBadRequest
+		if _, err := svc.CancelBooking(context.Background(), rakhatOp, rakhatLeadID, service.CancelBookingInput{TargetStatus: service.LeadStatusDone}); !errors.Is(err, service.ErrBadRequest) {
+			t.Fatalf("CancelBooking target_status=done: expected ErrBadRequest, got %v", err)
+		}
+
+		// Tenant isolation: rakhat operator on ndda lead -> ErrNotFound
+		if _, err := svc.CancelBooking(context.Background(), rakhatOp, nddaLeadID, service.CancelBookingInput{}); !errors.Is(err, service.ErrNotFound) {
+			t.Fatalf("CancelBooking foreign lead: expected ErrNotFound, got %v", err)
+		}
+		if _, err := svc.RescheduleBooking(context.Background(), rakhatOp, nddaLeadID, service.RescheduleBookingInput{
+			DoctorID: "doc-therapist-01", Date: "2026-12-07", Time: "10:00",
+		}); !errors.Is(err, service.ErrNotFound) {
+			t.Fatalf("RescheduleBooking foreign lead: expected ErrNotFound, got %v", err)
+		}
+
+		// RBAC: support & team -> ErrForbidden
+		for _, p := range []service.Principal{supportUser, teamUser} {
+			if _, err := svc.CancelBooking(context.Background(), p, rakhatLeadID, service.CancelBookingInput{}); !errors.Is(err, service.ErrForbidden) {
+				t.Fatalf("CancelBooking for %s: expected ErrForbidden, got %v", p.Role, err)
+			}
+			if _, err := svc.RescheduleBooking(context.Background(), p, rakhatLeadID, service.RescheduleBookingInput{
+				DoctorID: "doc-therapist-01", Date: "2026-12-07", Time: "10:00",
+			}); !errors.Is(err, service.ErrForbidden) {
+				t.Fatalf("RescheduleBooking for %s: expected ErrForbidden, got %v", p.Role, err)
+			}
+		}
+
+		// Unconfigured clinic -> ErrIntegrationNotConfigured
+		if _, err := svc.CancelBooking(context.Background(), nddaOp, nddaLeadID, service.CancelBookingInput{}); !errors.Is(err, middlelayer.ErrIntegrationNotConfigured) {
+			t.Fatalf("CancelBooking unconfigured clinic: expected ErrIntegrationNotConfigured, got %v", err)
+		}
+		if _, err := svc.RescheduleBooking(context.Background(), nddaOp, nddaLeadID, service.RescheduleBookingInput{
+			DoctorID: "ndda-doc-neuro-01", Date: "2026-12-07", Time: "10:00",
+		}); !errors.Is(err, middlelayer.ErrIntegrationNotConfigured) {
+			t.Fatalf("RescheduleBooking unconfigured clinic: expected ErrIntegrationNotConfigured, got %v", err)
+		}
+
+		if stub.cancelCalls != 0 || stub.bookCalls != 0 {
+			t.Fatalf("expected 0 middlelayer calls on guard rejections, got cancel=%d book=%d", stub.cancelCalls, stub.bookCalls)
 		}
 	})
 }
