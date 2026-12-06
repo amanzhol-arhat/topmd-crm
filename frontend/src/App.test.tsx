@@ -773,4 +773,108 @@ describe("App shell, login, navigation badges and v2 placeholders", () => {
 
     vi.unstubAllGlobals();
   });
+
+  it("clears the sidebar leads badge when scrolling the Kanban board or clicking Заявки before badges finish loading", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/healthz") {
+        return jsonResponse({
+          status: "ok",
+          source: "fixtures",
+          timestamp: "2026-12-06T00:00:00Z",
+          dependencies: {
+            postgres: { status: "ok" },
+            valkey: { status: "ok" },
+          },
+        });
+      }
+      if (url === "/api/auth/me") {
+        return jsonResponse({ user: DEMO_USER });
+      }
+      if (url.startsWith("/api/leads")) {
+        return jsonResponse(DEMO_LEADS_RESPONSE);
+      }
+      if (url === "/api/tasks") {
+        return jsonResponse({ items: [] });
+      }
+      if (url.startsWith("/api/dialogs")) {
+        return jsonResponse({ items: [], need_operator_count: 0 });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { unmount } = render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("leads-kanban")).toBeInTheDocument();
+      expect(screen.getByTestId("nav-badge-leads")).toHaveTextContent("3");
+      expect(screen.getByTestId("notifications-bell-badge")).toHaveTextContent("3");
+    });
+
+    // Scrolling the Kanban board marks leads as viewed and clears both sidebar & bell badges.
+    fireEvent.scroll(screen.getByTestId("leads-kanban"));
+
+    expect(screen.queryByTestId("nav-badge-leads")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("notifications-bell-badge")).not.toBeInTheDocument();
+
+    // Persists after reload.
+    unmount();
+    const reload = render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId("leads-kanban")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("nav-badge-leads")).not.toBeInTheDocument();
+
+    // Clicking "Заявки" while badges are still loading (fresh storage) clears badge once loaded.
+    reload.unmount();
+    window.localStorage.clear();
+
+    let resolveLeads!: (res: Response) => void;
+    const delayedFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/healthz") {
+        return jsonResponse({
+          status: "ok",
+          source: "fixtures",
+          timestamp: "2026-12-06T00:00:00Z",
+          dependencies: { postgres: { status: "ok" }, valkey: { status: "ok" } },
+        });
+      }
+      if (url === "/api/auth/me") {
+        return jsonResponse({ user: DEMO_USER });
+      }
+      if (url.startsWith("/api/leads")) {
+        return new Promise<Response>((resolve) => {
+          resolveLeads = resolve;
+        });
+      }
+      if (url === "/api/tasks") {
+        return jsonResponse({ items: [] });
+      }
+      if (url.startsWith("/api/dialogs")) {
+        return jsonResponse({ items: [], need_operator_count: 0 });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    vi.stubGlobal("fetch", delayedFetch);
+    render(<App />);
+
+    const leadsNavBtn = await screen.findByRole("button", { name: /Заявки/ });
+    // Click "Заявки" before /api/leads has resolved.
+    fireEvent.click(leadsNavBtn);
+
+    await act(async () => {
+      resolveLeads(jsonResponse(DEMO_LEADS_RESPONSE));
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("nav-badge-leads")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("notifications-bell-badge")).not.toBeInTheDocument();
+    });
+
+    vi.unstubAllGlobals();
+  });
 });

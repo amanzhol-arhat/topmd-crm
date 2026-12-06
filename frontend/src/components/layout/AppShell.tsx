@@ -16,10 +16,11 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatRoleLabel, getInitials } from "@/lib/format";
+import type { NotificationCategory } from "@/lib/notificationReadState";
 import { cn } from "@/lib/utils";
 import type {
   NavBadges,
@@ -51,9 +52,11 @@ interface AppShellProps {
   user: UserProfile;
   activeSection: NavSectionId;
   onSelectSection: (section: NavSectionId) => void;
-  badges: NavBadges;
-  badgesLoaded?: boolean;
-  systemNotifications?: SystemNotification[];
+  unreadBadges: NavBadges;
+  unreadSystemNotifications?: SystemNotification[];
+  onMarkCategoryRead?: (category: NotificationCategory) => void;
+  onMarkSystemRead?: (id: string) => void;
+  onMarkAllRead?: () => void;
   searchQuery: string;
   onSearchChange: (value: string) => void;
   isDemoSource: boolean;
@@ -61,78 +64,15 @@ interface AppShellProps {
   children: ReactNode;
 }
 
-interface NotificationReadState {
-  newLeads: number;
-  needOperatorDialogs: number;
-  overdueTasks: number;
-  readSystemIds: string[];
-}
-
-const EMPTY_READ_STATE: NotificationReadState = {
-  newLeads: 0,
-  needOperatorDialogs: 0,
-  overdueTasks: 0,
-  readSystemIds: [],
-};
-
-function readStorageKey(userId: string): string {
-  return `topmd_notif_read:${userId}`;
-}
-
-function getBrowserStorage(): Storage | null {
-  try {
-    const s = window.localStorage;
-    if (s && typeof s.getItem === "function" && typeof s.setItem === "function") {
-      return s;
-    }
-  } catch {
-    // Restricted storage mode.
-  }
-  return null;
-}
-
-function loadNotificationReadState(userId: string): NotificationReadState {
-  try {
-    const storage = getBrowserStorage();
-    if (!storage) return EMPTY_READ_STATE;
-    const raw = storage.getItem(readStorageKey(userId));
-    if (!raw) return EMPTY_READ_STATE;
-    const parsed = JSON.parse(raw) as Partial<NotificationReadState>;
-    return {
-      newLeads: typeof parsed.newLeads === "number" && parsed.newLeads >= 0 ? parsed.newLeads : 0,
-      needOperatorDialogs:
-        typeof parsed.needOperatorDialogs === "number" && parsed.needOperatorDialogs >= 0
-          ? parsed.needOperatorDialogs
-          : 0,
-      overdueTasks:
-        typeof parsed.overdueTasks === "number" && parsed.overdueTasks >= 0
-          ? parsed.overdueTasks
-          : 0,
-      readSystemIds: Array.isArray(parsed.readSystemIds)
-        ? parsed.readSystemIds.filter((v): v is string => typeof v === "string")
-        : [],
-    };
-  } catch {
-    return EMPTY_READ_STATE;
-  }
-}
-
-function saveNotificationReadState(userId: string, state: NotificationReadState): void {
-  try {
-    const storage = getBrowserStorage();
-    storage?.setItem(readStorageKey(userId), JSON.stringify(state));
-  } catch {
-    // Ignore storage quota or restricted mode errors.
-  }
-}
-
 export function AppShell({
   user,
   activeSection,
   onSelectSection,
-  badges,
-  badgesLoaded = true,
-  systemNotifications = [],
+  unreadBadges,
+  unreadSystemNotifications = [],
+  onMarkCategoryRead,
+  onMarkSystemRead,
+  onMarkAllRead,
   searchQuery,
   onSearchChange,
   isDemoSource,
@@ -140,50 +80,7 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const [notifOpen, setNotifOpen] = useState(false);
-  const [readState, setReadState] = useState<NotificationReadState>(() =>
-    loadNotificationReadState(user.id),
-  );
   const notifRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setReadState(loadNotificationReadState(user.id));
-  }, [user.id]);
-
-  // Clamp acknowledged counts downward when open items decrease, and prune resolved system alerts,
-  // so newly arriving items later appear as unread again.
-  useEffect(() => {
-    if (!badgesLoaded) return;
-    setReadState((prev) => {
-      const activeSysIds = new Set(systemNotifications.map((s) => s.id));
-      const nextNewLeads = Math.min(prev.newLeads, badges.newLeads);
-      const nextDialogs = Math.min(prev.needOperatorDialogs, badges.needOperatorDialogs);
-      const nextTasks = Math.min(prev.overdueTasks, badges.overdueTasks);
-      const nextSysIds = prev.readSystemIds.filter((id) => activeSysIds.has(id));
-      if (
-        nextNewLeads === prev.newLeads &&
-        nextDialogs === prev.needOperatorDialogs &&
-        nextTasks === prev.overdueTasks &&
-        nextSysIds.length === prev.readSystemIds.length
-      ) {
-        return prev;
-      }
-      const next: NotificationReadState = {
-        newLeads: nextNewLeads,
-        needOperatorDialogs: nextDialogs,
-        overdueTasks: nextTasks,
-        readSystemIds: nextSysIds,
-      };
-      saveNotificationReadState(user.id, next);
-      return next;
-    });
-  }, [
-    user.id,
-    badgesLoaded,
-    badges.newLeads,
-    badges.needOperatorDialogs,
-    badges.overdueTasks,
-    systemNotifications,
-  ]);
 
   useEffect(() => {
     if (!notifOpen) return;
@@ -200,13 +97,9 @@ export function AppShell({
   const v2Items = NAV_ITEMS.filter((item) => item.phase === "v2");
 
   const isSupport = user.role === "topmd_support";
-  const unreadNewLeads = isSupport ? 0 : Math.max(0, badges.newLeads - readState.newLeads);
-  const unreadDialogs = isSupport
-    ? 0
-    : Math.max(0, badges.needOperatorDialogs - readState.needOperatorDialogs);
-  const unreadOverdueTasks = isSupport
-    ? 0
-    : Math.max(0, badges.overdueTasks - readState.overdueTasks);
+  const unreadNewLeads = isSupport ? 0 : unreadBadges.newLeads;
+  const unreadDialogs = isSupport ? 0 : unreadBadges.needOperatorDialogs;
+  const unreadOverdueTasks = isSupport ? 0 : unreadBadges.overdueTasks;
 
   const getBadgeCount = (id: NavSectionId): number => {
     switch (id) {
@@ -221,57 +114,18 @@ export function AppShell({
     }
   };
 
-  const unreadSystemNotifications = useMemo(() => {
-    const readSet = new Set(readState.readSystemIds);
-    return systemNotifications.filter((item) => !readSet.has(item.id));
-  }, [systemNotifications, readState.readSystemIds]);
-
   const clinicNotificationsCount =
     unreadNewLeads + unreadDialogs + unreadOverdueTasks;
   const totalNotifications =
     unreadSystemNotifications.length + clinicNotificationsCount;
 
-  const updateReadState = (updater: (prev: NotificationReadState) => NotificationReadState) => {
-    setReadState((prev) => {
-      const next = updater(prev);
-      saveNotificationReadState(user.id, next);
-      return next;
-    });
-  };
-
-  const markCategoryRead = (key: "newLeads" | "needOperatorDialogs" | "overdueTasks") => {
-    updateReadState((prev) => ({
-      ...prev,
-      [key]: Math.max(prev[key], badges[key]),
-    }));
-  };
-
   const handleSelectNavSection = (id: NavSectionId) => {
     if (!isSupport) {
-      if (id === "leads") markCategoryRead("newLeads");
-      else if (id === "dialogs") markCategoryRead("needOperatorDialogs");
-      else if (id === "tasks") markCategoryRead("overdueTasks");
+      if (id === "leads") onMarkCategoryRead?.("newLeads");
+      else if (id === "dialogs") onMarkCategoryRead?.("needOperatorDialogs");
+      else if (id === "tasks") onMarkCategoryRead?.("overdueTasks");
     }
     onSelectSection(id);
-  };
-
-  const markSystemNotificationRead = (id: string) => {
-    updateReadState((prev) =>
-      prev.readSystemIds.includes(id)
-        ? prev
-        : { ...prev, readSystemIds: [...prev.readSystemIds, id] },
-    );
-  };
-
-  const markAllNotificationsRead = () => {
-    updateReadState((prev) => ({
-      newLeads: isSupport ? prev.newLeads : badges.newLeads,
-      needOperatorDialogs: isSupport ? prev.needOperatorDialogs : badges.needOperatorDialogs,
-      overdueTasks: isSupport ? prev.overdueTasks : badges.overdueTasks,
-      readSystemIds: Array.from(
-        new Set([...prev.readSystemIds, ...systemNotifications.map((s) => s.id)]),
-      ),
-    }));
   };
 
   return (
@@ -391,7 +245,7 @@ export function AppShell({
               onChange={(e) => {
                 onSearchChange(e.target.value);
                 if (activeSection !== "leads" && e.target.value.trim()) {
-                  onSelectSection("leads");
+                  handleSelectNavSection("leads");
                 }
               }}
               placeholder="пациент, телефон, врач, заявка"
@@ -463,7 +317,7 @@ export function AppShell({
                     {totalNotifications > 0 ? (
                       <button
                         type="button"
-                        onClick={markAllNotificationsRead}
+                        onClick={() => onMarkAllRead?.()}
                         className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1769C2] hover:underline cursor-pointer"
                       >
                         <CheckCheck className="h-3 w-3" />
@@ -495,7 +349,7 @@ export function AppShell({
                           key={item.id}
                           type="button"
                           data-testid="system-notification-item"
-                          onClick={() => markSystemNotificationRead(item.id)}
+                          onClick={() => onMarkSystemRead?.(item.id)}
                           title="Отметить как прочитанное"
                           className="flex w-full items-start gap-2 rounded-md border border-[#F5C2C2] bg-[#FEECEC] px-2.5 py-2 text-left text-xs transition-colors hover:bg-[#FCDADA] cursor-pointer"
                         >
@@ -516,7 +370,7 @@ export function AppShell({
                         <button
                           type="button"
                           onClick={() => {
-                            markCategoryRead("newLeads");
+                            onMarkCategoryRead?.("newLeads");
                             onSelectSection("leads");
                             setNotifOpen(false);
                           }}
@@ -538,7 +392,7 @@ export function AppShell({
                         <button
                           type="button"
                           onClick={() => {
-                            markCategoryRead("needOperatorDialogs");
+                            onMarkCategoryRead?.("needOperatorDialogs");
                             onSelectSection("dialogs");
                             setNotifOpen(false);
                           }}
@@ -560,7 +414,7 @@ export function AppShell({
                         <button
                           type="button"
                           onClick={() => {
-                            markCategoryRead("overdueTasks");
+                            onMarkCategoryRead?.("overdueTasks");
                             onSelectSection("tasks");
                             setNotifOpen(false);
                           }}

@@ -21,6 +21,7 @@ interface TasksPageProps {
   searchQuery?: string;
   realtimeTick?: number;
   onOverdueSync?: (overdueCount: number) => void;
+  onInteract?: () => void;
 }
 
 const STATUS_FILTERS: { id: StatusFilter; label: string }[] = [
@@ -40,6 +41,7 @@ export function TasksPage({
   searchQuery = "",
   realtimeTick = 0,
   onOverdueSync,
+  onInteract,
 }: TasksPageProps) {
   const isTeam = user.role === "topmd_team";
   const canAccess = user.role !== "topmd_support";
@@ -186,7 +188,7 @@ export function TasksPage({
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-6">
+    <div onScroll={onInteract} className="flex-1 overflow-y-auto p-6">
       <div className="mx-auto flex max-w-5xl flex-col gap-4">
         <div className="flex flex-wrap items-center gap-3">
           <div>
@@ -262,7 +264,10 @@ export function TasksPage({
                       aria-checked={task.is_done}
                       aria-label={`Отметить «${task.title}» ${task.is_done ? "невыполненной" : "выполненной"}`}
                       disabled={pending}
-                      onClick={() => void handleToggle(task)}
+                      onClick={() => {
+                        onInteract?.();
+                        void handleToggle(task);
+                      }}
                       className={cn(
                         "mt-px flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors cursor-pointer disabled:cursor-wait",
                         task.is_done

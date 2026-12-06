@@ -312,6 +312,38 @@ export interface BookLeadResult {
   audit_log: AuditLogDTO;
 }
 
+export interface CancelBookingPayload {
+  reason?: string;
+  target_status?: Exclude<LeadStageId, "done">;
+}
+
+export interface CancelResponseDTO {
+  ok: boolean;
+  appointmentId?: string;
+  status?: string;
+  message?: string;
+  errorCode?: string;
+}
+
+export interface CancelBookingResult {
+  lead: LeadDetailDTO;
+  cancellation: CancelResponseDTO;
+  cancelled_external_ref: string;
+  audit_log: AuditLogDTO;
+}
+
+export interface RescheduleBookingPayload extends BookLeadPayload {
+  reason?: string;
+}
+
+export interface RescheduleBookingResult {
+  lead: LeadDetailDTO;
+  cancellation: CancelResponseDTO;
+  booking: BookResponseDTO;
+  previous_external_ref: string;
+  audit_log: AuditLogDTO;
+}
+
 export type DialogState =
   | "bot"
   | "need_operator"

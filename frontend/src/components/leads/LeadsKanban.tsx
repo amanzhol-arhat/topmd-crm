@@ -18,6 +18,7 @@ interface LeadsKanbanProps {
   movingLeadId: string | null;
   onSelectLead: (leadId: string) => void;
   onMoveLead: (leadId: string, targetStage: LeadStageId) => void;
+  onScrollBoard?: () => void;
 }
 
 export function LeadsKanban({
@@ -28,6 +29,7 @@ export function LeadsKanban({
   movingLeadId,
   onSelectLead,
   onMoveLead,
+  onScrollBoard,
 }: LeadsKanbanProps) {
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverStage, setDragOverStage] = useState<LeadStageId | null>(null);
@@ -84,6 +86,7 @@ export function LeadsKanban({
   return (
     <div
       data-testid="leads-kanban"
+      onScroll={onScrollBoard}
       className="flex min-h-0 flex-1 gap-3.5 overflow-x-auto px-5 pb-5"
     >
       {STAGES.map((stage) => {
@@ -148,7 +151,10 @@ export function LeadsKanban({
             </div>
 
             {/* Cards Stack */}
-            <div className="flex-1 space-y-2.5 overflow-y-auto p-2.5">
+            <div
+              onScroll={onScrollBoard}
+              className="flex-1 space-y-2.5 overflow-y-auto p-2.5"
+            >
               {columnLeads.length === 0 ? (
                 <div className="rounded-md border border-dashed border-[#DCE3EA] bg-white/60 px-3 py-6 text-center text-xs text-[#5A6876]">
                   Нет заявок

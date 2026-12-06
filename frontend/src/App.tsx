@@ -1,5 +1,5 @@
 import { Bell, Loader2, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LoginPage } from "@/components/auth/LoginPage";
 import { DialogsPage } from "@/components/dialogs/DialogsPage";
 import { AppShell } from "@/components/layout/AppShell";
@@ -16,6 +16,7 @@ import {
   listTasks,
   logout,
 } from "@/lib/api";
+import { useNotificationReadState } from "@/lib/notificationReadState";
 import { subscribeRealtimeEvents } from "@/lib/realtime";
 import { useAppRouter } from "@/lib/router";
 import {
@@ -276,9 +277,50 @@ export function App() {
     }
   };
 
-  const handleSelectSection = (nextSection: NavSectionId) => {
-    navigate(`/${nextSection}`);
-  };
+  const {
+    unreadBadges,
+    unreadSystemNotifications,
+    markCategoryRead,
+    markSectionRead,
+    markSystemNotificationRead,
+    markAllNotificationsRead,
+  } = useNotificationReadState({
+    userId: user?.id ?? null,
+    isSupport: user?.role === "topmd_support",
+    badges,
+    badgesLoaded,
+    systemNotifications,
+  });
+
+  const prevSectionRef = useRef<NavSectionId>(section);
+  useEffect(() => {
+    if (prevSectionRef.current !== section) {
+      prevSectionRef.current = section;
+      if (user) {
+        markSectionRead(section);
+      }
+    }
+  }, [section, user, markSectionRead]);
+
+  const handleSelectSection = useCallback(
+    (nextSection: NavSectionId) => {
+      markSectionRead(nextSection);
+      navigate(`/${nextSection}`);
+    },
+    [markSectionRead, navigate],
+  );
+
+  const handleLeadsInteract = useCallback(() => {
+    markCategoryRead("newLeads");
+  }, [markCategoryRead]);
+
+  const handleDialogsInteract = useCallback(() => {
+    markCategoryRead("needOperatorDialogs");
+  }, [markCategoryRead]);
+
+  const handleTasksInteract = useCallback(() => {
+    markCategoryRead("overdueTasks");
+  }, [markCategoryRead]);
 
   const handleNewLeadsSync = useCallback((newLeadsCount: number) => {
     setBadges((prev) =>
@@ -327,9 +369,11 @@ export function App() {
       user={user}
       activeSection={section}
       onSelectSection={handleSelectSection}
-      badges={badges}
-      badgesLoaded={badgesLoaded}
-      systemNotifications={systemNotifications}
+      unreadBadges={unreadBadges}
+      unreadSystemNotifications={unreadSystemNotifications}
+      onMarkCategoryRead={markCategoryRead}
+      onMarkSystemRead={markSystemNotificationRead}
+      onMarkAllRead={markAllNotificationsRead}
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}
       isDemoSource={isDemoSource}
@@ -340,6 +384,7 @@ export function App() {
           user={user}
           searchQuery={searchQuery}
           onBadgesSync={handleNewLeadsSync}
+          onInteract={handleLeadsInteract}
           realtimeTick={realtimeTick}
           lastUpdatedLeadId={lastUpdatedLeadId}
         />
@@ -348,6 +393,7 @@ export function App() {
           user={user}
           searchQuery={searchQuery}
           onBadgesSync={handleNeedOperatorDialogsSync}
+          onInteract={handleDialogsInteract}
           realtimeTick={dialogRealtimeTick}
           lastUpdatedDialogId={lastUpdatedDialogId}
         />
@@ -357,6 +403,7 @@ export function App() {
           searchQuery={searchQuery}
           realtimeTick={realtimeTick}
           onOverdueSync={handleOverdueTasksSync}
+          onInteract={handleTasksInteract}
         />
       ) : section === "projects" ? (
         <ProjectsPage

@@ -54,6 +54,7 @@ interface DialogsPageProps {
   user: UserProfile;
   searchQuery: string;
   onBadgesSync: (needOperatorCount: number) => void;
+  onInteract?: () => void;
   realtimeTick?: number;
   lastUpdatedDialogId?: string | null;
 }
@@ -71,6 +72,7 @@ export function DialogsPage({
   user,
   searchQuery,
   onBadgesSync,
+  onInteract,
   realtimeTick = 0,
   lastUpdatedDialogId = null,
 }: DialogsPageProps) {
@@ -487,7 +489,10 @@ export function DialogsPage({
           data-testid="dialogs-list"
           className="flex w-[360px] shrink-0 flex-col border-r border-[#DCE3EA] bg-white"
         >
-          <div className="flex-1 overflow-y-auto divide-y divide-[#E6EBF0]">
+          <div
+            onScroll={onInteract}
+            className="flex-1 overflow-y-auto divide-y divide-[#E6EBF0]"
+          >
             {loading && dialogs.length === 0 ? (
               <div className="flex items-center justify-center py-12 text-xs text-[#5A6876]">
                 <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#1769C2]" />
@@ -512,7 +517,10 @@ export function DialogsPage({
                     type="button"
                     data-testid={`dialog-item-${dlg.id}`}
                     data-dialog-state={dlg.state}
-                    onClick={() => setSelectedDialogId(dlg.id)}
+                    onClick={() => {
+                      onInteract?.();
+                      setSelectedDialogId(dlg.id);
+                    }}
                     className={cn(
                       "w-full cursor-pointer border-l-[3px] px-4 py-3 text-left transition-colors",
                       isSelected

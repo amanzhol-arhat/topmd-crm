@@ -7,16 +7,19 @@ interface LeadsTableProps {
   leads: LeadDTO[];
   selectedLeadId: string | null;
   onSelectLead: (leadId: string) => void;
+  onScrollTable?: () => void;
 }
 
 export function LeadsTable({
   leads,
   selectedLeadId,
   onSelectLead,
+  onScrollTable,
 }: LeadsTableProps) {
   return (
     <div
       data-testid="leads-table"
+      onScroll={onScrollTable}
       className="min-h-0 flex-1 overflow-auto px-5 pb-5"
     >
       <div className="overflow-hidden rounded-lg border border-[#DCE3EA] bg-white">

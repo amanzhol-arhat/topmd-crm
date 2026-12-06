@@ -505,4 +505,340 @@ describe("LeadsPage: Kanban/List, filters, DnD, Drawer quick actions, 1C booking
       ).toBeInTheDocument();
     });
   });
+
+  it("shows Cancel & Reschedule instead of Book 1C on booked lead, supports reschedule and cancel, and confirms manual done", async () => {
+    const bookedLead: LeadDTO = {
+      ...LEAD_VOICE,
+      id: "lead-1031",
+      code: "L-1031",
+      status: "done",
+      external_ref: "1c-rakhat-20261205-1031",
+    };
+
+    let currentLeads: LeadDTO[] = [bookedLead, LEAD_WA];
+    let bookedDetail: LeadDetailDTO = {
+      ...bookedLead,
+      timeline: [
+        {
+          id: "ev-book-1",
+          lead_id: bookedLead.id,
+          actor_type: "operator",
+          kind: "Запись в 1С",
+          body: "Создана запись 1c-rakhat-20261205-1031",
+          metadata: {
+            external_ref: "1c-rakhat-20261205-1031",
+            doctor_name: "Ибрагимов Арман Талгатович",
+            branch_name: "Абая — Манаса",
+            date: "2026-12-05",
+            time: "14:00",
+          },
+          created_at: "2026-12-05T10:00:00Z",
+        },
+      ],
+    };
+    let waDetail: LeadDetailDTO = { ...LEAD_WA, timeline: [] };
+    const captured: {
+      cancelPayload: Record<string, unknown> | null;
+      reschedulePayload: Record<string, unknown> | null;
+      manualDonePayload: Record<string, unknown> | null;
+    } = {
+      cancelPayload: null,
+      reschedulePayload: null,
+      manualDonePayload: null,
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url === "/api/leads" && method === "GET") {
+        return jsonResponse(buildListResponse(currentLeads));
+      }
+      if (url === "/api/leads/lead-1031" && method === "GET") {
+        return jsonResponse(bookedDetail);
+      }
+      if (url === "/api/leads/lead-1040" && method === "GET") {
+        return jsonResponse(waDetail);
+      }
+      if (url === "/api/1c/catalog") {
+        return jsonResponse({
+          branches: [{ id: "zhetysu", name: "Жетысу" }],
+          doctors: [
+            {
+              id: "doc-therapist-01",
+              name: "Смирнова Елена Владимировна",
+              specialty: "Терапевт",
+              branch_id: "zhetysu",
+              branch_name: "Жетысу",
+              price_kzt: 15000,
+              duration_min: 30,
+            },
+          ],
+          timezone: "Asia/Almaty",
+          source: "fixtures",
+        });
+      }
+      if (url.startsWith("/api/1c/slots")) {
+        return jsonResponse({
+          doctor_id: "doc-therapist-01",
+          doctor_name: "Смирнова Елена Владимировна",
+          date: "2026-12-07",
+          timezone: "Asia/Almaty",
+          slots: [
+            { start: "11:00", end: "11:30", datetime: "2026-12-07T11:00:00+05:00", available: true },
+          ],
+        });
+      }
+      if (url === "/api/leads/lead-1031/booking/reschedule" && method === "POST") {
+        captured.reschedulePayload = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        bookedDetail = {
+          ...bookedDetail,
+          status: "done",
+          external_ref: "1c-rakhat-20261207-1052",
+          timeline: [
+            ...bookedDetail.timeline,
+            {
+              id: "ev-reschedule",
+              lead_id: bookedDetail.id,
+              actor_type: "operator",
+              kind: "Перенос записи в 1С",
+              body: "Перенесена запись в 1С: отменена 1c-rakhat-20261205-1031, создана 1c-rakhat-20261207-1052",
+              created_at: "2026-12-06T11:00:00Z",
+            },
+          ],
+        };
+        currentLeads = currentLeads.map((l) =>
+          l.id === "lead-1031"
+            ? { ...l, status: "done", external_ref: "1c-rakhat-20261207-1052" }
+            : l,
+        );
+        return jsonResponse({
+          lead: bookedDetail,
+          cancellation: { ok: true, appointmentId: "1c-rakhat-20261205-1031", status: "cancelled" },
+          booking: { ok: true, externalRef: "1c-rakhat-20261207-1052" },
+          previous_external_ref: "1c-rakhat-20261205-1031",
+          audit_log: {
+            id: "a-res",
+            organization_id: "rakhat",
+            user_id: OPERATOR_USER.id,
+            action: "lead.reschedule_1c",
+            entity_type: "lead",
+            entity_id: bookedDetail.id,
+            created_at: "2026-12-06T11:00:00Z",
+          },
+        });
+      }
+      if (url === "/api/leads/lead-1031/booking/cancel" && method === "POST") {
+        captured.cancelPayload = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        const nextStatus =
+          (captured.cancelPayload.target_status as LeadDTO["status"] | undefined) ?? "work";
+        bookedDetail = {
+          ...bookedDetail,
+          status: nextStatus,
+          external_ref: null,
+          timeline: [
+            ...bookedDetail.timeline,
+            {
+              id: "ev-cancel",
+              lead_id: bookedDetail.id,
+              actor_type: "operator",
+              kind: "Отмена записи в 1С",
+              body: "Отменена запись в 1С (ref: 1c-rakhat-20261207-1052)",
+              created_at: "2026-12-06T11:15:00Z",
+            },
+          ],
+        };
+        currentLeads = currentLeads.map((l) =>
+          l.id === "lead-1031"
+            ? { ...l, status: nextStatus, external_ref: null }
+            : l,
+        );
+        return jsonResponse({
+          lead: bookedDetail,
+          cancellation: { ok: true, appointmentId: "1c-rakhat-20261207-1052", status: "cancelled" },
+          cancelled_external_ref: "1c-rakhat-20261207-1052",
+          audit_log: {
+            id: "a-cancel",
+            organization_id: "rakhat",
+            user_id: OPERATOR_USER.id,
+            action: "lead.cancel_1c",
+            entity_type: "lead",
+            entity_id: bookedDetail.id,
+            created_at: "2026-12-06T11:15:00Z",
+          },
+        });
+      }
+      if (url === "/api/leads/lead-1040/done" && method === "POST") {
+        captured.manualDonePayload = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        waDetail = { ...waDetail, status: "done" };
+        currentLeads = currentLeads.map((l) =>
+          l.id === "lead-1040" ? { ...l, status: "done" } : l,
+        );
+        return jsonResponse(waDetail);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <LeadsPage user={OPERATOR_USER} searchQuery="" onBadgesSync={vi.fn()} />,
+    );
+
+    // 1. Open booked lead L-1031: "Перенести" and "Отменить запись" shown, "Записать в 1С" hidden
+    fireEvent.click(await screen.findByTestId("lead-card-L-1031"));
+    await screen.findByTestId("active-1c-booking");
+    expect(screen.queryByRole("button", { name: "Записать в 1С" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Записан вне 1С" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Перенести" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Отменить запись" })).toBeInTheDocument();
+
+    // 2. Reschedule via drawer panel
+    fireEvent.click(screen.getByRole("button", { name: "Перенести" }));
+    await screen.findByTestId("booking-1c-panel");
+    await screen.findByRole("button", { name: "11:00" });
+    fireEvent.change(screen.getByLabelText("Причина переноса (опционально)"), {
+      target: { value: "Пациент попросил перенести" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Подтвердить перенос" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Запись перенесена в 1С \(1c-rakhat-20261205-1031 → 1c-rakhat-20261207-1052\)/),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Перенос записи в 1С")).toBeInTheDocument();
+    });
+    expect(captured.reschedulePayload?.reason).toBe("Пациент попросил перенести");
+
+    // 3. Leaving "Записан" stage opens confirmation dialog offering to cancel 1C booking
+    const drawer = screen.getByTestId("lead-drawer");
+    fireEvent.click(within(drawer).getByRole("button", { name: "Перезвонить" }));
+    const confirmLeave = await screen.findByTestId("confirm-leave-done-dialog");
+    expect(
+      within(confirmLeave).getByText(/У заявки есть активная запись в 1С/),
+    ).toBeInTheDocument();
+    fireEvent.change(
+      within(confirmLeave).getByLabelText(/Причина отмены записи в 1С/),
+      { target: { value: "Передумал приходить" } },
+    );
+    fireEvent.click(
+      within(confirmLeave).getByRole("button", {
+        name: "Отменить запись в 1С и сменить этап",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Отмена записи в 1С")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Записать в 1С" })).toBeInTheDocument();
+    });
+    expect(captured.cancelPayload).toEqual({
+      reason: "Передумал приходить",
+      target_status: "cb",
+    });
+
+    // 4. Close L-1031 drawer, open unbooked lead L-1040, test "Записан вне 1С" with confirmation
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть карточку" }));
+    fireEvent.click(screen.getByTestId("lead-card-L-1040"));
+    await screen.findByTestId("lead-drawer");
+
+    fireEvent.click(screen.getByRole("button", { name: "Записан вне 1С" }));
+    const manualDialog = await screen.findByTestId("manual-done-dialog");
+    expect(captured.manualDonePayload).toBeNull();
+    fireEvent.change(within(manualDialog).getByLabelText(/Комментарий/), {
+      target: { value: "Записан в регистратуре" },
+    });
+    fireEvent.click(
+      within(manualDialog).getByRole("button", {
+        name: "Подтвердить «Записан вне 1С»",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Статус изменён на «Записан» (вне 1С)"),
+      ).toBeInTheDocument();
+    });
+    expect(captured.manualDonePayload).toEqual({ note: "Записан в регистратуре" });
+  });
+
+  it("asks confirmation with 1C cancel option when dragging a booked lead out of Done column", async () => {
+    const bookedLead: LeadDTO = {
+      ...LEAD_VOICE,
+      id: "lead-1031",
+      code: "L-1031",
+      status: "done",
+      external_ref: "1c-rakhat-20261205-1031",
+    };
+    let currentLeads: LeadDTO[] = [bookedLead];
+    let patchCalls = 0;
+    let cancelCalls = 0;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url === "/api/leads" && method === "GET") {
+        return jsonResponse(buildListResponse(currentLeads));
+      }
+      if (url === "/api/leads/lead-1031" && method === "PATCH") {
+        patchCalls += 1;
+        return jsonResponse({ ...bookedLead, status: "work", timeline: [] });
+      }
+      if (url === "/api/leads/lead-1031/booking/cancel" && method === "POST") {
+        cancelCalls += 1;
+        currentLeads = [{ ...bookedLead, status: "work", external_ref: null }];
+        return jsonResponse({
+          lead: { ...currentLeads[0], timeline: [] },
+          cancellation: { ok: true, status: "cancelled" },
+          cancelled_external_ref: "1c-rakhat-20261205-1031",
+          audit_log: {
+            id: "a-1",
+            organization_id: "rakhat",
+            user_id: OPERATOR_USER.id,
+            action: "lead.cancel_1c",
+            entity_type: "lead",
+            entity_id: bookedLead.id,
+            created_at: "2026-12-06T12:00:00Z",
+          },
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <LeadsPage user={OPERATOR_USER} searchQuery="" onBadgesSync={vi.fn()} />,
+    );
+
+    const card = await screen.findByTestId("lead-card-L-1031");
+    const workCol = screen.getByTestId("kanban-col-work");
+    const dataTransfer = {
+      setData: vi.fn(),
+      getData: vi.fn(() => "lead-1031"),
+      effectAllowed: "move",
+      dropEffect: "move",
+    };
+
+    fireEvent.dragStart(card, { dataTransfer });
+    fireEvent.dragOver(workCol, { dataTransfer });
+    fireEvent.drop(workCol, { dataTransfer });
+
+    const confirmDialog = await screen.findByTestId("confirm-leave-done-dialog");
+    expect(patchCalls).toBe(0);
+
+    fireEvent.click(
+      within(confirmDialog).getByRole("button", {
+        name: "Отменить запись в 1С и сменить этап",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(cancelCalls).toBe(1);
+      expect(
+        within(screen.getByTestId("kanban-col-work")).getByTestId("lead-card-L-1031"),
+      ).toBeInTheDocument();
+    });
+    expect(patchCalls).toBe(0);
+  });
 });

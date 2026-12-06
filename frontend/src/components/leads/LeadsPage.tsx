@@ -7,13 +7,14 @@ import {
   Shield,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ConfirmLeaveDoneDialog } from "@/components/leads/ConfirmLeaveDoneDialog";
 import { CreateLeadModal } from "@/components/leads/CreateLeadModal";
 import { LeadDrawer } from "@/components/leads/LeadDrawer";
 import { LeadsKanban } from "@/components/leads/LeadsKanban";
 import { LeadsTable } from "@/components/leads/LeadsTable";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { ApiError, listLeads, updateLead } from "@/lib/api";
+import { ApiError, cancelLeadBooking, listLeads, updateLead } from "@/lib/api";
 import { formatKZT } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import {
@@ -34,6 +35,7 @@ interface LeadsPageProps {
   user: UserProfile;
   searchQuery: string;
   onBadgesSync: (newLeadsCount: number) => void;
+  onInteract?: () => void;
   realtimeTick?: number;
   lastUpdatedLeadId?: string | null;
 }
@@ -42,6 +44,7 @@ export function LeadsPage({
   user,
   searchQuery,
   onBadgesSync,
+  onInteract,
   realtimeTick = 0,
   lastUpdatedLeadId = null,
 }: LeadsPageProps) {
@@ -56,6 +59,12 @@ export function LeadsPage({
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [movingLeadId, setMovingLeadId] = useState<string | null>(null);
+  const [pendingLeaveDone, setPendingLeaveDone] = useState<{
+    lead: LeadDTO;
+    targetStage: Exclude<LeadStageId, "done">;
+  } | null>(null);
+  const [leaveDoneBusy, setLeaveDoneBusy] = useState(false);
+  const [leaveDoneError, setLeaveDoneError] = useState<string | null>(null);
 
   const canViewLeads = user.role !== "topmd_team";
   const canEdit =
@@ -125,8 +134,7 @@ export function LeadsPage({
     }
   }, [realtimeTick, fetchLeadsList]);
 
-  const handleMoveLead = async (leadId: string, targetStage: LeadStageId) => {
-    if (!canEdit) return;
+  const executeMoveLead = async (leadId: string, targetStage: LeadStageId) => {
     setMovingLeadId(leadId);
     setError(null);
     setBanner(null);
@@ -142,6 +150,63 @@ export function LeadsPage({
       );
     } finally {
       setMovingLeadId(null);
+    }
+  };
+
+  const handleMoveLead = async (leadId: string, targetStage: LeadStageId) => {
+    if (!canEdit) return;
+    const existing = leads.find((item) => item.id === leadId);
+    if (existing && existing.status === "done" && targetStage !== "done") {
+      setLeaveDoneError(null);
+      setPendingLeaveDone({ lead: existing, targetStage });
+      return;
+    }
+    await executeMoveLead(leadId, targetStage);
+  };
+
+  const handleKanbanLeaveDoneStageOnly = async () => {
+    if (!pendingLeaveDone) return;
+    setLeaveDoneBusy(true);
+    setLeaveDoneError(null);
+    try {
+      await updateLead(pendingLeaveDone.lead.id, {
+        status: pendingLeaveDone.targetStage,
+      });
+      setPendingLeaveDone(null);
+      await fetchLeadsList();
+    } catch (err) {
+      setLeaveDoneError(
+        err instanceof ApiError
+          ? err.message
+          : "Не удалось переместить заявку на другой этап",
+      );
+    } finally {
+      setLeaveDoneBusy(false);
+    }
+  };
+
+  const handleKanbanLeaveDoneCancel1C = async (reason: string) => {
+    if (!pendingLeaveDone) return;
+    setLeaveDoneBusy(true);
+    setLeaveDoneError(null);
+    try {
+      const res = await cancelLeadBooking(pendingLeaveDone.lead.id, {
+        reason: reason || undefined,
+        target_status: pendingLeaveDone.targetStage,
+      });
+      setPendingLeaveDone(null);
+      setBanner(
+        `Запись в 1С (${res.cancelled_external_ref}) отменена, заявка ${res.lead.code} переведена на новый этап`,
+      );
+      await fetchLeadsList();
+    } catch (err) {
+      setLeaveDoneError(
+        err instanceof ApiError
+          ? err.message
+          : "Не удалось отменить запись в 1С",
+      );
+    } finally {
+      setLeaveDoneBusy(false);
     }
   };
 
@@ -373,14 +438,25 @@ export function LeadsPage({
           selectedLeadId={selectedLeadId}
           canEdit={canEdit}
           movingLeadId={movingLeadId}
-          onSelectLead={setSelectedLeadId}
-          onMoveLead={(leadId, stage) => void handleMoveLead(leadId, stage)}
+          onSelectLead={(leadId) => {
+            onInteract?.();
+            setSelectedLeadId(leadId);
+          }}
+          onMoveLead={(leadId, stage) => {
+            onInteract?.();
+            void handleMoveLead(leadId, stage);
+          }}
+          onScrollBoard={onInteract}
         />
       ) : (
         <LeadsTable
           leads={leads}
           selectedLeadId={selectedLeadId}
-          onSelectLead={setSelectedLeadId}
+          onSelectLead={(leadId) => {
+            onInteract?.();
+            setSelectedLeadId(leadId);
+          }}
+          onScrollTable={onInteract}
         />
       )}
 
@@ -403,6 +479,24 @@ export function LeadsPage({
         }
         onClose={() => setSelectedLeadId(null)}
         onLeadUpdated={handleLeadUpdated}
+      />
+
+      {/* Confirmation when dragging a "done" lead to another Kanban column */}
+      <ConfirmLeaveDoneDialog
+        open={pendingLeaveDone !== null}
+        leadCode={pendingLeaveDone?.lead.code ?? ""}
+        externalRef={pendingLeaveDone?.lead.external_ref}
+        targetStage={pendingLeaveDone?.targetStage ?? null}
+        busy={leaveDoneBusy}
+        error={leaveDoneError}
+        onClose={() => {
+          setPendingLeaveDone(null);
+          setLeaveDoneError(null);
+        }}
+        onChangeStageOnly={() => void handleKanbanLeaveDoneStageOnly()}
+        onCancel1CAndChangeStage={(reason) =>
+          void handleKanbanLeaveDoneCancel1C(reason)
+        }
       />
     </div>
   );

@@ -2,6 +2,27 @@
 
 > После завершения каждого тикета дописывайте короткую запись сверху: дата, тикет, что сделано и какие файлы затронуты (см. `AGENTS.md`).
 
+## 2026-12-06 — CRM-16 (TOP-20): Отмена и перенос записи в 1С, защита от повторной записи
+- **Сброс бейджей сайдбара и колокольчика при просмотре доски (`frontend/src/lib/notificationReadState.ts`, `App.tsx`, `AppShell.tsx`, `LeadsPage.tsx`, `LeadsKanban.tsx`, `LeadsTable.tsx`, `DialogsPage.tsx`, `TasksPage.tsx`, `backend/internal/http/router.go`):**
+  - Состояние прочитанных уведомлений вынесено в хук `useNotificationReadState` с отложенной фиксацией (`pendingAckRef`) на случай клика до завершения загрузки счётчиков (`badgesLoaded`).
+  - Бейдж «Заявки» (а также «Диалоги» и «Задачи») теперь сбрасывается не только по клику в сайдбаре/колокольчике, но и при прокрутке доски/списка, открытии карточки/диалога/задачи, переходе через поиск и «Назад к заявкам».
+  - В `spaFileServer` добавлен `Cache-Control: no-cache` для `index.html`, чтобы браузер не отдавал устаревший бандл после пересборки `frontend/dist`.
+- **Адаптер `topmd-middlelayer` (`backend/internal/adapters/middlelayer/`):**
+  - `client.go` — добавлены детерминированные генераторы `BuildCancelIdempotencyKey` (`crm:<org>:<lead>:cancel:<ref>`) и `BuildRescheduleBookIdempotencyKey` (`crm:<org>:<lead>:rebook:<oldRef>:<doctor>:<date>:<time>`).
+  - `fixtures.go` — предзаполнена демо-запись для сидированной заявки `L-1031` (`1c-rakhat-20261205-1031`), а при `Cancel` очищаются записи `byIdempotency` отменённого приёма, чтобы освободившийся слот можно было забронировать заново.
+- **Backend API (`backend/internal/service/booking.go`, `backend/internal/http/booking.go`, `backend/internal/http/router.go`):**
+  - Защита от повторной записи в `BookLead`: при наличии активного `external_ref` возвращается `409 Conflict` (`code: "already_booked"`) до обращения к `topmd-middlelayer` (и повторно проверяется в `pgx.Tx`).
+  - Реализованы `BookingService.CancelBooking` (`POST /api/leads/{id}/booking/cancel`) и `BookingService.RescheduleBooking` (`POST /api/leads/{id}/booking/reschedule`, отмена + новая запись с отдельными `idempotencyKey` и без авторетрая `Book`): очистка/обновление `external_ref`, события `"Отмена записи в 1С"` / `"Перенос записи в 1С"` в `lead_events`, аудит `lead.cancel_1c` / `lead.reschedule_1c` в `audit_logs`, SSE `lead.updated`.
+  - Обработан частичный сбой переноса (старая запись отменена, новая не создана): отмена честно фиксируется в БД (`external_ref = NULL`, `done → work`, событие + аудит `lead.cancel_1c`), клиенту возвращается `previous_cancelled: true`.
+- **Frontend UI (`frontend/src/types/crm.ts`, `frontend/src/lib/api.ts`, `frontend/src/components/leads/`):**
+  - `ConfirmLeaveDoneDialog.tsx` (новый) — модалка подтверждения возврата заявки из этапа «Записан» с предложением отменить запись в 1С (подключена и в `LeadDrawer`, и при drag-and-drop в `LeadsPage`).
+  - `LeadDrawer.tsx` — для заявок с активной записью в 1С вместо «Записать в 1С» показываются блок активной записи и кнопки **«Перенести»** и **«Отменить запись»**; кнопка «Записан» переименована в **«Записан вне 1С»** с подтверждением (и скрыта для уже записанных заявок).
+- **Тесты и документация:**
+  - `backend/internal/adapters/middlelayer/client_test.go`, `backend/internal/service/booking_test.go`, `backend/internal/http/booking_test.go` — тесты защиты от дублей (`409`), отмены, переноса, частичного сбоя, уникальных `Idempotency-Key`, RBAC (`403`) и изоляции клиник (`404`/`501`).
+  - `frontend/src/components/leads/LeadsPage.test.tsx` — тесты отмены, переноса, подтверждения ухода из «Записан» (в Drawer и на Канбане) и «Записан вне 1С».
+  - Обновлён `docs/CONTRACTS.md` (разделы 2, 2.4 и 3.1). Схема БД не менялась.
+  - `make check` + `cd frontend && npm run build` — `0` ошибок.
+
 ## 2026-12-06 — Пометка уведомлений как прочитанных в колокольчике и сайдбаре (`AppShell`)
 - **Frontend (`frontend/src/components/layout/AppShell.tsx`, `frontend/src/App.tsx`):**
   - Добавлено единое состояние прочитанных уведомлений с сохранением в `localStorage` по `user.id` для колокольчика и красных бейджей сайдбара («Заявки», «Диалоги», «Задачи»): клик по пункту в сайдбаре, клик по уведомлению в колокольчике или кнопка **«Прочитать все»** синхронно сбрасывают непрочитанный счётчик и скрывают бейджи.

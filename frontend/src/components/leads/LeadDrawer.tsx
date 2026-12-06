@@ -4,6 +4,8 @@ import {
   Building2,
   Calendar,
   CalendarCheck2,
+  CalendarClock,
+  CalendarX2,
   Check,
   CheckCircle2,
   Clock,
@@ -19,17 +21,21 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { ConfirmLeaveDoneDialog } from "@/components/leads/ConfirmLeaveDoneDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
 import { Input, Textarea } from "@/components/ui/input";
 import {
   ApiError,
   bookLeadIn1C,
+  cancelLeadBooking,
   fetch1CCatalog,
   fetch1CSlots,
   getLead,
   markLeadDone,
   markLeadNoCall,
+  rescheduleLeadBooking,
   revealContactPII,
   takeLead,
   updateLead,
@@ -61,6 +67,54 @@ interface LeadDrawerProps {
   onLeadUpdated: (lead: LeadDetailDTO) => void;
 }
 
+type BookingPanelMode = "book" | "reschedule" | null;
+
+type LeaveDoneTarget =
+  | { kind: "stage"; stageId: Exclude<LeadStageId, "done"> }
+  | { kind: "take"; stageId: "work" }
+  | { kind: "nocall"; stageId: "nocall" };
+
+interface ActiveBookingDetails {
+  doctorName?: string;
+  branchName?: string;
+  date?: string;
+  time?: string;
+}
+
+function extractActiveBookingDetails(
+  lead: LeadDetailDTO | null,
+): ActiveBookingDetails | null {
+  if (!lead?.external_ref) return null;
+  const ref = lead.external_ref.trim();
+  if (!ref) return null;
+
+  for (let i = lead.timeline.length - 1; i >= 0; i--) {
+    const meta = lead.timeline[i].metadata;
+    if (!meta || typeof meta !== "object") continue;
+    if (meta.external_ref !== ref) continue;
+    const doctorName =
+      typeof meta.doctor_name === "string" && meta.doctor_name.trim()
+        ? meta.doctor_name.trim()
+        : undefined;
+    const branchName =
+      typeof meta.branch_name === "string" && meta.branch_name.trim()
+        ? meta.branch_name.trim()
+        : undefined;
+    const date =
+      typeof meta.date === "string" && meta.date.trim()
+        ? meta.date.trim()
+        : undefined;
+    const time =
+      typeof meta.time === "string" && meta.time.trim()
+        ? meta.time.trim()
+        : undefined;
+    if (doctorName || date || time) {
+      return { doctorName, branchName, date, time };
+    }
+  }
+  return null;
+}
+
 export function LeadDrawer({
   leadId,
   organizationId,
@@ -80,8 +134,8 @@ export function LeadDrawer({
   const [editNeed, setEditNeed] = useState("");
   const [editAmount, setEditAmount] = useState("");
 
-  // 1C Booking state
-  const [bookingOpen, setBookingOpen] = useState(false);
+  // 1C Booking & Reschedule state
+  const [bookingMode, setBookingMode] = useState<BookingPanelMode>(null);
   const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [selectedDoctorId, setSelectedDoctorId] = useState("");
@@ -90,7 +144,22 @@ export function LeadDrawer({
   const [slotsLoading, setSlotsLoading] = useState(false);
   const [selectedSlot, setSelectedSlot] = useState("");
   const [bookingComment, setBookingComment] = useState("");
+  const [rescheduleReason, setRescheduleReason] = useState("");
   const [bookingError, setBookingError] = useState<string | null>(null);
+
+  // 1C Cancel modal state
+  const [cancelModalOpen, setCancelModalOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
+  const [cancelError, setCancelError] = useState<string | null>(null);
+
+  // Confirmation when leaving "done" stage
+  const [leaveDoneTarget, setLeaveDoneTarget] =
+    useState<LeaveDoneTarget | null>(null);
+  const [leaveDoneError, setLeaveDoneError] = useState<string | null>(null);
+
+  // Confirmation for marking "Записан вне 1С"
+  const [manualDoneModalOpen, setManualDoneModalOpen] = useState(false);
+  const [manualDoneNote, setManualDoneNote] = useState("");
 
   // PII Reveal state (topmd_support)
   const [revealOpen, setRevealOpen] = useState(false);
@@ -102,13 +171,22 @@ export function LeadDrawer({
   const canEdit =
     user.role === "clinic_operator" || user.role === "clinic_admin";
   const canRevealPII = user.role === "topmd_support";
+  const bookingOpen = bookingMode !== null;
 
   const loadLead = useCallback(async (id: string) => {
     setLoading(true);
     setError(null);
     setNotice(null);
-    setBookingOpen(false);
+    setBookingMode(null);
     setBookingError(null);
+    setRescheduleReason("");
+    setCancelModalOpen(false);
+    setCancelReason("");
+    setCancelError(null);
+    setLeaveDoneTarget(null);
+    setLeaveDoneError(null);
+    setManualDoneModalOpen(false);
+    setManualDoneNote("");
     setEditingDetails(false);
     setRevealOpen(false);
     setRevealReason("");
@@ -162,11 +240,18 @@ export function LeadDrawer({
   useEffect(() => {
     if (!leadId) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (
+        e.key === "Escape" &&
+        !leaveDoneTarget &&
+        !cancelModalOpen &&
+        !manualDoneModalOpen
+      ) {
+        onClose();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [leadId, onClose]);
+  }, [leadId, onClose, leaveDoneTarget, cancelModalOpen, manualDoneModalOpen]);
 
   // Load 1C catalog when booking panel opens
   useEffect(() => {
@@ -241,7 +326,10 @@ export function LeadDrawer({
     onLeadUpdated(updated);
   };
 
-  const handleStageChange = async (stageId: LeadStageId) => {
+  const has1CBooking = Boolean(lead?.external_ref && lead.external_ref.trim() !== "");
+  const activeBookingDetails = extractActiveBookingDetails(lead);
+
+  const applyStageChange = async (stageId: LeadStageId) => {
     if (!lead || !canEdit || lead.status === stageId) return;
     setActionBusy(`stage:${stageId}`);
     setError(null);
@@ -258,28 +346,169 @@ export function LeadDrawer({
     }
   };
 
-  const handleQuickAction = async (kind: "take" | "done" | "nocall") => {
+  const handleStageChange = async (stageId: LeadStageId) => {
+    if (!lead || !canEdit || lead.status === stageId) return;
+    if (lead.status === "done" && stageId !== "done") {
+      setLeaveDoneError(null);
+      setLeaveDoneTarget({ kind: "stage", stageId });
+      return;
+    }
+    if (stageId === "done" && !has1CBooking) {
+      setManualDoneNote("");
+      setManualDoneModalOpen(true);
+      return;
+    }
+    await applyStageChange(stageId);
+  };
+
+  const executeQuickAction = async (kind: "take" | "nocall") => {
     if (!lead || !canEdit) return;
     setActionBusy(kind);
     setError(null);
     setNotice(null);
     try {
-      let updated: LeadDetailDTO;
-      if (kind === "take") {
-        updated = await takeLead(lead.id);
-        applyUpdate(updated, "Заявка взята в работу");
-      } else if (kind === "done") {
-        updated = await markLeadDone(lead.id);
-        applyUpdate(updated, "Статус изменён на «Записан»");
-      } else {
-        updated = await markLeadNoCall(lead.id);
-        applyUpdate(updated, "Отмечено: «Не дозвонились»");
-      }
+      const updated =
+        kind === "take"
+          ? await takeLead(lead.id)
+          : await markLeadNoCall(lead.id);
+      applyUpdate(
+        updated,
+        kind === "take"
+          ? "Заявка взята в работу"
+          : "Отмечено: «Не дозвонились»",
+      );
     } catch (err) {
       setError(
         err instanceof ApiError
           ? err.message
           : "Не удалось выполнить быстрое действие",
+      );
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleQuickAction = async (kind: "take" | "nocall") => {
+    if (!lead || !canEdit) return;
+    if (lead.status === "done") {
+      setLeaveDoneError(null);
+      setLeaveDoneTarget(
+        kind === "take"
+          ? { kind: "take", stageId: "work" }
+          : { kind: "nocall", stageId: "nocall" },
+      );
+      return;
+    }
+    await executeQuickAction(kind);
+  };
+
+  const handleConfirmManualDone = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!lead || !canEdit) return;
+    setActionBusy("done");
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = await markLeadDone(lead.id, {
+        note: manualDoneNote.trim() || undefined,
+      });
+      setManualDoneModalOpen(false);
+      setManualDoneNote("");
+      applyUpdate(updated, "Статус изменён на «Записан» (вне 1С)");
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Не удалось изменить статус заявки",
+      );
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleLeaveDoneStageOnly = async () => {
+    if (!lead || !leaveDoneTarget) return;
+    const target = leaveDoneTarget;
+    setLeaveDoneError(null);
+    setActionBusy("leave-done");
+    setError(null);
+    setNotice(null);
+    try {
+      if (target.kind === "take") {
+        const updated = await takeLead(lead.id);
+        setLeaveDoneTarget(null);
+        applyUpdate(updated, "Заявка взята в работу (запись в 1С сохранена)");
+      } else if (target.kind === "nocall") {
+        const updated = await markLeadNoCall(lead.id);
+        setLeaveDoneTarget(null);
+        applyUpdate(
+          updated,
+          "Отмечено: «Не дозвонились» (запись в 1С сохранена)",
+        );
+      } else {
+        const updated = await updateLead(lead.id, { status: target.stageId });
+        setLeaveDoneTarget(null);
+        applyUpdate(updated, "Этап заявки обновлён");
+      }
+    } catch (err) {
+      setLeaveDoneError(
+        err instanceof ApiError ? err.message : "Не удалось обновить этап",
+      );
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleLeaveDoneCancel1C = async (reason: string) => {
+    if (!lead || !leaveDoneTarget) return;
+    setLeaveDoneError(null);
+    setActionBusy("leave-done");
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await cancelLeadBooking(lead.id, {
+        reason: reason || undefined,
+        target_status: leaveDoneTarget.stageId,
+      });
+      setLeaveDoneTarget(null);
+      setBookingMode(null);
+      applyUpdate(
+        res.lead,
+        `Запись в 1С (${res.cancelled_external_ref}) отменена, этап обновлён`,
+      );
+    } catch (err) {
+      setLeaveDoneError(
+        err instanceof ApiError
+          ? err.message
+          : "Не удалось отменить запись в 1С",
+      );
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleCancel1CBooking = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!lead || !canEdit || !has1CBooking) return;
+    setActionBusy("cancel-1c");
+    setCancelError(null);
+    setNotice(null);
+    try {
+      const res = await cancelLeadBooking(lead.id, {
+        reason: cancelReason.trim() || undefined,
+      });
+      setCancelModalOpen(false);
+      setCancelReason("");
+      setBookingMode(null);
+      applyUpdate(
+        res.lead,
+        `Запись в 1С (${res.cancelled_external_ref}) отменена`,
+      );
+    } catch (err) {
+      setCancelError(
+        err instanceof ApiError
+          ? err.message
+          : "Не удалось отменить запись в 1С",
       );
     } finally {
       setActionBusy(null);
@@ -312,18 +541,19 @@ export function LeadDrawer({
     }
   };
 
-  const handleBook1C = async (e: FormEvent) => {
+  const handleBookOrReschedule1C = async (e: FormEvent) => {
     e.preventDefault();
-    if (!lead || !canEdit || !selectedDoctorId || !selectedDate || !selectedSlot) {
+    if (!lead || !canEdit || !bookingMode || !selectedDoctorId || !selectedDate || !selectedSlot) {
       setBookingError("Выберите врача, дату и свободный слот");
       return;
     }
-    setActionBusy("book-1c");
+    const isReschedule = bookingMode === "reschedule";
+    setActionBusy(isReschedule ? "reschedule-1c" : "book-1c");
     setBookingError(null);
     setNotice(null);
     try {
       const doctor = catalog?.doctors.find((d) => d.id === selectedDoctorId);
-      const res = await bookLeadIn1C(lead.id, {
+      const commonPayload = {
         doctor_id: selectedDoctorId,
         branch_id: doctor?.branch_id,
         date: selectedDate,
@@ -331,19 +561,63 @@ export function LeadDrawer({
         comment: bookingComment.trim() || undefined,
         amount_kzt:
           lead.amount_kzt > 0 ? lead.amount_kzt : doctor?.price_kzt,
-      });
-      setBookingOpen(false);
-      setBookingComment("");
-      const refLabel = res.booking.externalRef || res.booking.appointmentId || "";
-      applyUpdate(
-        res.lead,
-        refLabel
-          ? `Пациент записан в 1С (${refLabel})`
-          : "Пациент записан в 1С",
-      );
+      };
+
+      if (isReschedule) {
+        const res = await rescheduleLeadBooking(lead.id, {
+          ...commonPayload,
+          reason: rescheduleReason.trim() || undefined,
+        });
+        setBookingMode(null);
+        setBookingComment("");
+        setRescheduleReason("");
+        const refLabel = res.booking.externalRef || res.booking.appointmentId || "";
+        applyUpdate(
+          res.lead,
+          refLabel
+            ? `Запись перенесена в 1С (${res.previous_external_ref} → ${refLabel})`
+            : "Запись перенесена в 1С",
+        );
+      } else {
+        const res = await bookLeadIn1C(lead.id, commonPayload);
+        setBookingMode(null);
+        setBookingComment("");
+        const refLabel = res.booking.externalRef || res.booking.appointmentId || "";
+        applyUpdate(
+          res.lead,
+          refLabel
+            ? `Пациент записан в 1С (${refLabel})`
+            : "Пациент записан в 1С",
+        );
+      }
     } catch (err) {
       if (err instanceof ApiError) {
-        if (err.status === 504 || err.code === "book_timeout_uncertain") {
+        if (err.previousCancelled) {
+          // Old appointment was cancelled in 1C, but the new slot failed — refresh lead state immediately.
+          try {
+            const refreshed = await getLead(lead.id, organizationId);
+            applyUpdate(refreshed);
+            setBookingMode("book");
+          } catch {
+            // Keep UI interactive even if background refresh fails.
+          }
+          const baseErr =
+            err.status === 504 || err.code === "book_timeout_uncertain"
+              ? "таймаут ответа 1С — проверьте расписание в 1С перед повторной отправкой"
+              : err.message;
+          setBookingError(
+            `Предыдущая запись (${err.cancelledExternalRef || "1С"}) отменена, но новую создать не удалось: ${baseErr}.`,
+          );
+        } else if (err.code === "already_booked") {
+          setBookingError(err.message);
+          try {
+            const refreshed = await getLead(lead.id, organizationId);
+            applyUpdate(refreshed);
+            setBookingMode(null);
+          } catch {
+            // Ignore reload error.
+          }
+        } else if (err.status === 504 || err.code === "book_timeout_uncertain") {
           setBookingError(
             "Таймаут ответа 1С: статус записи не подтверждён. Проверьте расписание в 1С перед повторной отправкой.",
           );
@@ -357,7 +631,9 @@ export function LeadDrawer({
           setBookingError(err.message);
         }
       } else {
-        setBookingError("Ошибка записи в 1С");
+        setBookingError(
+          isReschedule ? "Ошибка переноса записи в 1С" : "Ошибка записи в 1С",
+        );
       }
     } finally {
       setActionBusy(null);
@@ -520,58 +796,159 @@ export function LeadDrawer({
 
               {/* Quick Actions */}
               {canEdit && (
-                <section className="flex flex-wrap items-center gap-2 rounded-lg border border-[#E6EBF0] bg-[#F8FAFC] p-3">
+                <section
+                  className={cn(
+                    "grid gap-2 rounded-lg border border-[#E6EBF0] bg-[#F8FAFC] p-3",
+                    !has1CBooking && lead.status === "done"
+                      ? "grid-cols-1 sm:grid-cols-3"
+                      : "grid-cols-1 sm:grid-cols-2",
+                  )}
+                >
                   <Button
                     size="sm"
                     variant="default"
                     disabled={actionBusy !== null}
                     onClick={() => void handleQuickAction("take")}
+                    className="w-full"
                   >
                     <Play className="h-3.5 w-3.5" />
                     Взять в работу
                   </Button>
-                  <Button
-                    size="sm"
-                    variant="success"
-                    disabled={actionBusy !== null}
-                    onClick={() => void handleQuickAction("done")}
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    Записан
-                  </Button>
+
+                  {!has1CBooking && (
+                    <Button
+                      size="sm"
+                      variant={bookingMode === "book" ? "subtle" : "outline"}
+                      disabled={actionBusy !== null}
+                      onClick={() => {
+                        setBookingError(null);
+                        setBookingMode((prev) => (prev === "book" ? null : "book"));
+                      }}
+                      className="w-full border-[#1769C2]/40 text-[#1769C2] hover:bg-[#E3EEFB]"
+                    >
+                      <Calendar className="h-3.5 w-3.5" />
+                      Записать в 1С
+                    </Button>
+                  )}
+
                   <Button
                     size="sm"
                     variant="outline"
                     disabled={actionBusy !== null}
                     onClick={() => void handleQuickAction("nocall")}
+                    className="w-full"
                   >
                     <PhoneOff className="h-3.5 w-3.5" />
                     Не дозвонились
                   </Button>
-                  <Button
-                    size="sm"
-                    variant={bookingOpen ? "subtle" : "outline"}
-                    disabled={actionBusy !== null}
-                    onClick={() => setBookingOpen((prev) => !prev)}
-                    className="ml-auto border-[#1769C2]/40 text-[#1769C2] hover:bg-[#E3EEFB]"
-                  >
-                    <Calendar className="h-3.5 w-3.5" />
-                    Записать в 1С
-                  </Button>
+
+                  {!has1CBooking && lead.status !== "done" && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={actionBusy !== null}
+                      onClick={() => {
+                        setManualDoneNote("");
+                        setManualDoneModalOpen(true);
+                      }}
+                      className="w-full border-[#23955B]/40 text-[#156B3B] hover:bg-[#E6F5ED]"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      Записан вне 1С
+                    </Button>
+                  )}
                 </section>
               )}
 
-              {/* 1C Booking Panel */}
-              {canEdit && bookingOpen && (
+              {/* Active 1C Booking Info & Actions */}
+              {has1CBooking && (
+                <section
+                  data-testid="active-1c-booking"
+                  className="space-y-3 rounded-lg border border-[#B7E4C7] bg-[#E6F5ED]/70 p-3.5 text-xs text-[#156B3B]"
+                >
+                  <div className="flex items-start gap-2 min-w-0">
+                    <CalendarCheck2 className="mt-0.5 h-4 w-4 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-semibold">
+                        Активная запись в 1С: {lead.external_ref}
+                      </div>
+                      {activeBookingDetails && (
+                        <div className="mt-0.5 text-[11px] text-[#156B3B]/90">
+                          {[
+                            activeBookingDetails.doctorName,
+                            activeBookingDetails.branchName
+                              ? `(${activeBookingDetails.branchName})`
+                              : null,
+                            activeBookingDetails.date && activeBookingDetails.time
+                              ? `${activeBookingDetails.date} ${activeBookingDetails.time}`
+                              : activeBookingDetails.date,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </div>
+                      )}
+                      {canEdit && (
+                        <div className="mt-0.5 text-[11px] text-[#33414E]">
+                          Повторная запись заблокирована: перенесите или отмените
+                          текущую запись.
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {canEdit && (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <Button
+                        size="sm"
+                        variant={bookingMode === "reschedule" ? "subtle" : "outline"}
+                        disabled={actionBusy !== null}
+                        onClick={() => {
+                          setBookingError(null);
+                          setBookingMode((prev) =>
+                            prev === "reschedule" ? null : "reschedule",
+                          );
+                        }}
+                        className="w-full border-[#1769C2]/40 bg-white text-[#1769C2] hover:bg-[#E3EEFB]"
+                      >
+                        <CalendarClock className="h-3.5 w-3.5" />
+                        Перенести
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={actionBusy !== null}
+                        onClick={() => {
+                          setCancelReason("");
+                          setCancelError(null);
+                          setCancelModalOpen(true);
+                        }}
+                        className="w-full border-[#D93636]/40 bg-white text-[#B42323] hover:bg-[#FDE8E8]"
+                      >
+                        <CalendarX2 className="h-3.5 w-3.5" />
+                        Отменить запись
+                      </Button>
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* 1C Booking / Reschedule Panel */}
+              {canEdit && bookingMode && (
                 <section
                   data-testid="booking-1c-panel"
                   className="rounded-lg border border-[#1769C2]/30 bg-[#F4F8FD] p-4"
                 >
                   <div className="mb-3 flex items-center justify-between">
                     <div className="flex items-center gap-2">
-                      <CalendarCheck2 className="h-4 w-4 text-[#1769C2]" />
+                      {bookingMode === "reschedule" ? (
+                        <CalendarClock className="h-4 w-4 text-[#1769C2]" />
+                      ) : (
+                        <CalendarCheck2 className="h-4 w-4 text-[#1769C2]" />
+                      )}
                       <h3 className="text-sm font-semibold text-[#1B2733]">
-                        Запись в 1С через topmd-middlelayer
+                        {bookingMode === "reschedule"
+                          ? `Перенос записи в 1С (${lead.external_ref})`
+                          : "Запись в 1С через topmd-middlelayer"}
                       </h3>
                     </div>
                     {catalog && (
@@ -583,6 +960,14 @@ export function LeadDrawer({
                       </Badge>
                     )}
                   </div>
+
+                  {bookingMode === "reschedule" && (
+                    <p className="mb-3 text-xs text-[#33414E]">
+                      Текущая запись <strong>{lead.external_ref}</strong> будет
+                      отменена в 1С, и сразу создастся новая на выбранного врача
+                      и время.
+                    </p>
+                  )}
 
                   {bookingError && (
                     <div
@@ -600,7 +985,7 @@ export function LeadDrawer({
                       Загружаем врачей и филиалы из 1С...
                     </div>
                   ) : (
-                    <form onSubmit={handleBook1C} className="space-y-3">
+                    <form onSubmit={handleBookOrReschedule1C} className="space-y-3">
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div className="space-y-1">
                           <label
@@ -680,6 +1065,23 @@ export function LeadDrawer({
                         )}
                       </div>
 
+                      {bookingMode === "reschedule" && (
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="reschedule-reason"
+                            className="block text-xs font-medium text-[#33414E]"
+                          >
+                            Причина переноса (опционально)
+                          </label>
+                          <Input
+                            id="reschedule-reason"
+                            value={rescheduleReason}
+                            onChange={(e) => setRescheduleReason(e.target.value)}
+                            placeholder="Например: пациент попросил другое время"
+                          />
+                        </div>
+                      )}
+
                       <div className="space-y-1">
                         <label
                           htmlFor="book-comment"
@@ -700,7 +1102,7 @@ export function LeadDrawer({
                           type="button"
                           size="sm"
                           variant="outline"
-                          onClick={() => setBookingOpen(false)}
+                          onClick={() => setBookingMode(null)}
                         >
                           Скрыть
                         </Button>
@@ -708,12 +1110,18 @@ export function LeadDrawer({
                           type="submit"
                           size="sm"
                           disabled={
-                            !selectedSlot || actionBusy === "book-1c"
+                            !selectedSlot ||
+                            actionBusy === "book-1c" ||
+                            actionBusy === "reschedule-1c"
                           }
                         >
-                          {actionBusy === "book-1c"
-                            ? "Записываем..."
-                            : "Подтвердить запись в 1С"}
+                          {bookingMode === "reschedule"
+                            ? actionBusy === "reschedule-1c"
+                              ? "Переносим..."
+                              : "Подтвердить перенос"
+                            : actionBusy === "book-1c"
+                              ? "Записываем..."
+                              : "Подтвердить запись в 1С"}
                         </Button>
                       </div>
                     </form>
@@ -1021,6 +1429,177 @@ export function LeadDrawer({
           ) : null}
         </div>
       </aside>
+
+      {/* Cancel 1C Booking Confirmation Modal */}
+      {lead && (
+        <Dialog
+          open={cancelModalOpen}
+          onClose={
+            actionBusy === "cancel-1c" ? () => {} : () => setCancelModalOpen(false)
+          }
+          title="Отменить запись в 1С?"
+          subtitle={`Заявка ${lead.code} · ${lead.external_ref ?? ""}`}
+        >
+          <form
+            data-testid="cancel-1c-dialog"
+            onSubmit={handleCancel1CBooking}
+            className="space-y-4"
+          >
+            {cancelError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-md border border-[#F8C6C6] bg-[#FDE8E8] px-3 py-2 text-xs text-[#B42323]"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{cancelError}</span>
+              </div>
+            )}
+
+            <p className="text-sm leading-relaxed text-[#33414E]">
+              Запись <strong>{lead.external_ref}</strong> будет отменена в 1С
+              через <code>topmd-middlelayer</code>, слот освободится, а заявка
+              вернётся на этап «В работе».
+            </p>
+
+            <div className="space-y-1">
+              <label
+                htmlFor="cancel-1c-reason"
+                className="block text-xs font-medium text-[#33414E]"
+              >
+                Причина отмены (опционально)
+              </label>
+              <Input
+                id="cancel-1c-reason"
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                disabled={actionBusy === "cancel-1c"}
+                placeholder="Например: записали не на то время"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={actionBusy === "cancel-1c"}
+                onClick={() => setCancelModalOpen(false)}
+              >
+                Назад
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                variant="danger"
+                disabled={actionBusy === "cancel-1c"}
+              >
+                <CalendarX2 className="h-3.5 w-3.5" />
+                {actionBusy === "cancel-1c"
+                  ? "Отменяем..."
+                  : "Подтвердить отмену записи"}
+              </Button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+
+      {/* Manual "Записан вне 1С" Confirmation Modal */}
+      {lead && (
+        <Dialog
+          open={manualDoneModalOpen}
+          onClose={
+            actionBusy === "done" ? () => {} : () => setManualDoneModalOpen(false)
+          }
+          title="Отметить «Записан вне 1С»?"
+          subtitle={`Заявка ${lead.code}`}
+        >
+          <form
+            data-testid="manual-done-dialog"
+            onSubmit={handleConfirmManualDone}
+            className="space-y-4"
+          >
+            <p className="text-sm leading-relaxed text-[#33414E]">
+              Заявка перейдёт на этап «Записан» <strong>без создания приёма в 1С</strong>.
+              Используйте это действие, только если пациент уже записан вручную в
+              1С или по телефону.
+            </p>
+
+            <div className="space-y-1">
+              <label
+                htmlFor="manual-done-note"
+                className="block text-xs font-medium text-[#33414E]"
+              >
+                Комментарий (опционально)
+              </label>
+              <Input
+                id="manual-done-note"
+                value={manualDoneNote}
+                onChange={(e) => setManualDoneNote(e.target.value)}
+                disabled={actionBusy === "done"}
+                placeholder="Например: записан напрямую в регистратуре 1С"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={actionBusy === "done"}
+                onClick={() => setManualDoneModalOpen(false)}
+              >
+                Отмена
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={actionBusy === "done"}
+                onClick={() => {
+                  setManualDoneModalOpen(false);
+                  setBookingError(null);
+                  setBookingMode("book");
+                }}
+                className="border-[#1769C2]/40 text-[#1769C2] hover:bg-[#E3EEFB]"
+              >
+                <Calendar className="h-3.5 w-3.5" />
+                Записать в 1С
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                variant="success"
+                disabled={actionBusy === "done"}
+              >
+                <Check className="h-3.5 w-3.5" />
+                {actionBusy === "done"
+                  ? "Сохраняем..."
+                  : "Подтвердить «Записан вне 1С»"}
+              </Button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+
+      {/* Confirmation when returning a lead from "Записан" to another stage */}
+      {lead && (
+        <ConfirmLeaveDoneDialog
+          open={leaveDoneTarget !== null}
+          leadCode={lead.code}
+          externalRef={lead.external_ref}
+          targetStage={leaveDoneTarget?.stageId ?? null}
+          busy={actionBusy === "leave-done"}
+          error={leaveDoneError}
+          onClose={() => {
+            setLeaveDoneTarget(null);
+            setLeaveDoneError(null);
+          }}
+          onChangeStageOnly={() => void handleLeaveDoneStageOnly()}
+          onCancel1CAndChangeStage={(reason) =>
+            void handleLeaveDoneCancel1C(reason)
+          }
+        />
+      )}
     </div>
   );
 }

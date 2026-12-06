@@ -59,7 +59,9 @@
 | `POST` | `/api/leads/{id}/nocall` | `clinic_operator`, `clinic_admin` | Быстрое действие «Не дозвонились»: `status = 'nocall'` (опц. `{note}`) + запись в `lead_events` в `pgx.Tx` | implemented (CRM-4) |
 | `GET` | `/api/1c/catalog` | `clinic_operator`, `clinic_admin` | Каталог филиалов и врачей 1С **своей клиники** через её `topmd-middlelayer` (опц. `?branch_id=&filial=&specialty=&q=`), таймзона `Asia/Almaty`; `501` если 1С клиники не подключена | implemented (CRM-5, CRM-11) |
 | `GET` | `/api/1c/slots` | `clinic_operator`, `clinic_admin` | Свободные слоты врача своей клиники через её `topmd-middlelayer` (`?doctor=<id>&date=YYYY-MM-DD`, таймзона `Asia/Almaty`); `501` если 1С клиники не подключена | implemented (CRM-5, CRM-11) |
-| `POST` | `/api/leads/{id}/book` | `clinic_operator`, `clinic_admin` | Запись пациента в 1С своей клиники через её `topmd-middlelayer` с `idempotencyKey` и без авторетрая; в `pgx.Tx` сохраняет `external_ref`, ставит `status = 'done'`, пишет `lead_events` (`Запись в 1С`) и `audit_logs` (`lead.book_1c`); `501` если 1С клиники не подключена | implemented (CRM-5, CRM-11) |
+| `POST` | `/api/leads/{id}/book` | `clinic_operator`, `clinic_admin` | Запись пациента в 1С своей клиники через её `topmd-middlelayer` с `idempotencyKey` и без авторетрая; запрещена при уже существующем `external_ref` (`409 already_booked`); в `pgx.Tx` сохраняет `external_ref`, ставит `status = 'done'`, пишет `lead_events` (`Запись в 1С`) и `audit_logs` (`lead.book_1c`); `501` если 1С клиники не подключена | implemented (CRM-5, CRM-11, CRM-16) |
+| `POST` | `/api/leads/{id}/booking/cancel` | `clinic_operator`, `clinic_admin` | Отмена активной записи в 1С через `topmd-middlelayer` (`POST /api/site/cancel`) со своим `idempotencyKey`; очищает `external_ref`, переводит заявку с `done` на `work` (или указанный `target_status`), пишет `lead_events` (`Отмена записи в 1С`) и `audit_logs` (`lead.cancel_1c`) в `pgx.Tx` | implemented (CRM-16) |
+| `POST` | `/api/leads/{id}/booking/reschedule` | `clinic_operator`, `clinic_admin` | Перенос активной записи в 1С: отмена старой + создание новой через `topmd-middlelayer`, каждая со своим `idempotencyKey`; в `pgx.Tx` обновляет `external_ref`, пишет `lead_events` (`Перенос записи в 1С`) и `audit_logs` (`lead.reschedule_1c`). При сбое новой записи после успешной отмены старая отмена фиксируется в БД (`previous_cancelled: true`) | implemented (CRM-16) |
 | `POST` | `/api/webhooks/omnichannel` | `X-Webhook-Secret` | Приём входящего сообщения WhatsApp/Instagram или эскалации бота (`state = 'need_operator'`) от `omnichannel_topmd` с Valkey-дедупликацией `event_id` (`SET NX EX 300`), автосклейкой за 1 час, ночным правилом и SSE-пушем | implemented (CRM-7) |
 | `POST` | `/api/webhooks/voice` | `X-Webhook-Secret` | Приём завершённого звонка `HubTalk` (транскрипт, ИИ-сводка, длительность, ночной перезвон → задача `scope='clinic'` на 08:00 следующего дня) с Valkey-дедупликацией и SSE-пушем | implemented (CRM-7) |
 | `POST` | `/api/webhooks/binotel` | `X-Webhook-Secret` | Приём события исходящего звонка оператора из `Binotel` (запись `Сверка с Binotel` в `lead_events` строго в рамках `organization_id` + SSE `lead.updated`) | implemented (CRM-7) |
@@ -240,16 +242,34 @@
     ```
     (`patient_name`, `phone`, `branch_id`, `service_name`, `amount_kzt` опциональны — телефон и ФИО берутся из контакта заявки; поддерживаются алиасы `doctor`, `slot`).
   - Поведение:
+    - Проверяет отсутствие активной записи в 1С (`external_ref` должен быть пуст, иначе `409 Conflict`, `code: "already_booked"`, без обращения к `topmd-middlelayer`).
     - Генерирует детерминированный `idempotencyKey` (`crm:<org_id>:<lead_id>:<doctor_id>:<date>:<time>`) и гарантирует маркеры комментария `Запись через CRM` и `Booked via TopMDHealth`.
     - Выполняет **ровно один** вызов `MiddlelayerClient.Book` (автоматический ретрай при таймауте/обрыве запрещён).
     - При успехе в одной `pgx.Tx` обновляет заявку (`status = 'done'`, `external_ref = appointmentId`), добавляет событие `"Запись в 1С"` в `lead_events` и пишет `action = 'lead.book_1c'` в `audit_logs`.
   - Response `200 OK`: `{"lead": LeadDetailDTO, "booking": BookResponse, "audit_log": AuditLogDTO}`.
+- **`POST /api/leads/{id}/booking/cancel`** (только `clinic_operator`, `clinic_admin`, строгая изоляция по `organization_id` из контекста)
+  - Request (опционально): `{"reason": "Ошибочно выбрали время", "target_status": "work"}` (`target_status` опционален: `new|work|cb|nocall|ref`, `done` запрещён → `400`; по умолчанию при текущем `done` переводит в `work`, иначе оставляет текущий статус).
+  - Поведение:
+    - Проверяет наличие активного `external_ref` (иначе `409 Conflict`, `code: "no_active_booking"`, 0 вызовов в 1С).
+    - Вызывает `MiddlelayerClient.Cancel` (`POST /api/site/cancel`) с детерминированным `idempotencyKey` (`crm:<org_id>:<lead_id>:cancel:<external_ref>`).
+    - При успехе в одной `pgx.Tx` очищает `external_ref = NULL`, обновляет `status`, пишет событие `"Отмена записи в 1С"` в `lead_events` и `action = 'lead.cancel_1c'` в `audit_logs`, шлёт SSE `lead.updated`.
+  - Response `200 OK`: `{"lead": LeadDetailDTO, "cancellation": CancelResponse, "cancelled_external_ref": "...", "audit_log": AuditLogDTO}`.
+- **`POST /api/leads/{id}/booking/reschedule`** (только `clinic_operator`, `clinic_admin`, строгая изоляция по `organization_id` из контекста)
+  - Request: поля как в `POST /api/leads/{id}/book` + опциональное поле `"reason": "Пациент попросил другое время"`.
+  - Поведение:
+    - Валидирует входные параметры и наличие активного `external_ref` (иначе `400` / `409 no_active_booking`, 0 вызовов в 1С).
+    - Выполняет два шага через `topmd-middlelayer` с **разными** `idempotencyKey`:
+      1. `Cancel` старой записи (`crm:<org_id>:<lead_id>:cancel:<old_external_ref>`).
+      2. `Book` новой записи (`crm:<org_id>:<lead_id>:rebook:<old_external_ref>:<doctor_id>:<date>:<time>`, ровно 1 попытка без авторетрая).
+    - Если оба шага успешны: в одной `pgx.Tx` обновляет `external_ref` и `status = 'done'`, пишет событие `"Перенос записи в 1С"` в `lead_events` и `action = 'lead.reschedule_1c'` в `audit_logs`, шлёт SSE `lead.updated`.
+    - Если отмена прошла, а новая запись не удалась (`409`/`503`/`504`): в `pgx.Tx` фиксирует факт отмены (`external_ref = NULL`, `done → work`, событие `"Отмена записи в 1С"`, аудит `lead.cancel_1c`) и возвращает ошибку с `"previous_cancelled": true` и `"cancelled_external_ref"`.
+  - Response `200 OK`: `{"lead": LeadDetailDTO, "cancellation": CancelResponse, "booking": BookResponse, "previous_external_ref": "...", "audit_log": AuditLogDTO}`.
   - Маппинг ошибок:
     - `400 Bad Request` — ошибка валидации CRM или `topmd-middlelayer` (`code: "validation_error" | "doctor_not_found" | ...`).
     - `403 Forbidden` — роль не `clinic_operator`/`clinic_admin`.
     - `404 Not Found` — заявка не найдена или принадлежит чужой клинике.
     - `501 Not Implemented` — у клиники пользователя не подключена 1С (`code: "integration_not_configured"`, `retry_allowed: false`); запрос не уходит ни в один `topmd-middlelayer`. Тот же ответ у `GET /api/1c/catalog` и `GET /api/1c/slots`.
-    - `409 Conflict` — бизнес-отказ 1С (HTTP `200` + `ok: false`, например `"время заняли"`, `retry_allowed: false`).
+    - `409 Conflict` — повторная запись при активном `external_ref` (`code: "already_booked"`), отмена/перенос без активной записи (`code: "no_active_booking"`), либо бизнес-отказ 1С (HTTP `200` + `ok: false`, например `"время заняли"`, `retry_allowed: false`).
     - `503 Service Unavailable` — 1С недоступна или прогрев кэша (`warming: true`, `code: "warming"`, `retry_allowed: true`).
     - `504 Gateway Timeout` — таймаут/обрыв при `Book`, исход неопределён (`code: "book_timeout_uncertain"`, `retry_allowed: false`).
 
@@ -382,9 +402,11 @@
   - `X-Site-Key` из env `SITE_API_KEY_<ORG>` своей клиники (или `SITE_API_KEY` для `MIDDLEWARE_DEFAULT_ORG`); секреты никогда не логируются; старый утёкший `AGENT_FUNCTION_SECRET` не используется.
   - `X-Timezone: Asia/Almaty` (все даты и слоты обрабатываются в `Asia/Almaty`, `+05:00`).
   - `Idempotency-Key` дублирует поле `idempotencyKey` из JSON-тела на `POST /api/site/book`.
-- **Идемпотентность и маркеры комментария (`Book`):**
-  - Обязательный `idempotencyKey` привязан к `lead_id` + слоту: `crm:<org_id>:<lead_id>:<doctor_id>:<date>:<time>`.
-  - Комментарий всегда дополняется маркерами `Запись через CRM` и `Booked via TopMDHealth`.
+- **Идемпотентность и маркеры комментария (`Book` / `Cancel` / `Reschedule`):**
+  - Запись: `crm:<org_id>:<lead_id>:<doctor_id>:<date>:<time>`.
+  - Отмена: `crm:<org_id>:<lead_id>:cancel:<external_ref>`.
+  - Новая запись при переносе: `crm:<org_id>:<lead_id>:rebook:<old_external_ref>:<doctor_id>:<date>:<time>` (гарантированно отличается от ключа отмены и исходной записи).
+  - Комментарий при записи всегда дополняется маркерами `Запись через CRM` и `Booked via TopMDHealth`.
 - **Обработка ошибок и запрет ретраев:**
   - HTTP `200` + `ok: false` → `ErrBookingRejected` (бизнес-отказ «время заняли», в CRM → `409 Conflict`).
   - HTTP `400` → `ErrValidation` (в CRM → `400 Bad Request`).

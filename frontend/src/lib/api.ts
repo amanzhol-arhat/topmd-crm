@@ -2,6 +2,8 @@ import type {
   AnalyticsSummary,
   BookLeadPayload,
   BookLeadResult,
+  CancelBookingPayload,
+  CancelBookingResult,
   CatalogResponse,
   ChannelFilter,
   CreateLeadPayload,
@@ -17,6 +19,8 @@ import type {
   LeadStageId,
   ProjectDTO,
   ReleaseDialogResult,
+  RescheduleBookingPayload,
+  RescheduleBookingResult,
   RevealContactResult,
   SendDialogMessageResult,
   SlotsResponse,
@@ -33,11 +37,19 @@ export class ApiError extends Error {
   readonly code?: string;
   readonly warming?: boolean;
   readonly retryAllowed?: boolean;
+  readonly previousCancelled?: boolean;
+  readonly cancelledExternalRef?: string;
 
   constructor(
     message: string,
     status: number,
-    options?: { code?: string; warming?: boolean; retryAllowed?: boolean },
+    options?: {
+      code?: string;
+      warming?: boolean;
+      retryAllowed?: boolean;
+      previousCancelled?: boolean;
+      cancelledExternalRef?: string;
+    },
   ) {
     super(message);
     this.name = "ApiError";
@@ -45,6 +57,8 @@ export class ApiError extends Error {
     this.code = options?.code;
     this.warming = options?.warming;
     this.retryAllowed = options?.retryAllowed;
+    this.previousCancelled = options?.previousCancelled;
+    this.cancelledExternalRef = options?.cancelledExternalRef;
   }
 }
 
@@ -53,6 +67,8 @@ interface RawErrorPayload {
   code?: string;
   warming?: boolean;
   retry_allowed?: boolean;
+  previous_cancelled?: boolean;
+  cancelled_external_ref?: string;
 }
 
 async function requestJSON<T>(
@@ -93,6 +109,8 @@ async function requestJSON<T>(
       code: errPayload.code,
       warming: errPayload.warming,
       retryAllowed: errPayload.retry_allowed,
+      previousCancelled: errPayload.previous_cancelled,
+      cancelledExternalRef: errPayload.cancelled_external_ref,
     });
   }
 
@@ -235,6 +253,32 @@ export async function bookLeadIn1C(
 ): Promise<BookLeadResult> {
   return requestJSON<BookLeadResult>(
     `/api/leads/${encodeURIComponent(leadId)}/book`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function cancelLeadBooking(
+  leadId: string,
+  payload?: CancelBookingPayload,
+): Promise<CancelBookingResult> {
+  return requestJSON<CancelBookingResult>(
+    `/api/leads/${encodeURIComponent(leadId)}/booking/cancel`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    },
+  );
+}
+
+export async function rescheduleLeadBooking(
+  leadId: string,
+  payload: RescheduleBookingPayload,
+): Promise<RescheduleBookingResult> {
+  return requestJSON<RescheduleBookingResult>(
+    `/api/leads/${encodeURIComponent(leadId)}/booking/reschedule`,
     {
       method: "POST",
       body: JSON.stringify(payload),
