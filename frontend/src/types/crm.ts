@@ -43,43 +43,43 @@ export const STAGES: readonly StageConfig[] = [
     id: "new",
     label: "Новая",
     shortLabel: "Новая",
-    color: "#2F80ED",
-    softBg: "#EBF3FE",
+    color: "var(--color-stage-new)",
+    softBg: "var(--color-stage-new-soft)",
   },
   {
     id: "work",
     label: "В работе",
     shortLabel: "В работе",
-    color: "#C98A00",
-    softBg: "#FDF5E1",
+    color: "var(--color-stage-work)",
+    softBg: "var(--color-stage-work-soft)",
   },
   {
     id: "cb",
     label: "Перезвонить",
     shortLabel: "Перезвонить",
-    color: "#8E5BD9",
-    softBg: "#F3ECFC",
+    color: "var(--color-stage-cb)",
+    softBg: "var(--color-stage-cb-soft)",
   },
   {
     id: "done",
     label: "Записан",
     shortLabel: "Записан",
-    color: "#23955B",
-    softBg: "#E6F5ED",
+    color: "var(--color-stage-done)",
+    softBg: "var(--color-stage-done-soft)",
   },
   {
     id: "nocall",
     label: "Не дозвонились",
     shortLabel: "Не дозвон.",
-    color: "#6B7884",
-    softBg: "#EEF1F4",
+    color: "var(--color-stage-nocall)",
+    softBg: "var(--color-stage-nocall-soft)",
   },
   {
     id: "ref",
     label: "Отказ",
     shortLabel: "Отказ",
-    color: "#C9483B",
-    softBg: "#FBECEB",
+    color: "var(--color-stage-ref)",
+    softBg: "var(--color-stage-ref-soft)",
   },
 ] as const;
 
@@ -103,20 +103,20 @@ export const CHANNELS: Record<LeadChannelId, ChannelConfig> = {
   voice: {
     id: "voice",
     label: "Голос",
-    bg: "#E3EEFB",
-    fg: "#16539A",
+    bg: "var(--color-ch-voice-bg)",
+    fg: "var(--color-ch-voice-fg)",
   },
   wa: {
     id: "wa",
     label: "WhatsApp",
-    bg: "#E2F4EA",
-    fg: "#156B3B",
+    bg: "var(--color-ch-wa-bg)",
+    fg: "var(--color-ch-wa-fg)",
   },
   ig: {
     id: "ig",
     label: "Instagram",
-    bg: "#FBE8F2",
-    fg: "#9C2264",
+    bg: "var(--color-ch-ig-bg)",
+    fg: "var(--color-ch-ig-fg)",
   },
 };
 
@@ -367,41 +367,41 @@ export const DIALOG_STATES: readonly DialogStateConfig[] = [
     id: "need_operator",
     label: "Нужен оператор",
     hot: true,
-    bg: "#FEECEC",
-    fg: "#B42323",
-    border: "#F5C2C2",
+    bg: "var(--color-dlg-need-bg)",
+    fg: "var(--color-dlg-need-fg)",
+    border: "var(--color-dlg-need-border)",
   },
   {
     id: "night_callback",
     label: "Ночной перезвон",
     hot: true,
-    bg: "#FEF2F2",
-    fg: "#B42323",
-    border: "#FECACA",
+    bg: "var(--color-dlg-night-bg)",
+    fg: "var(--color-dlg-night-fg)",
+    border: "var(--color-dlg-night-border)",
   },
   {
     id: "bot",
     label: "Бот отвечает",
     hot: false,
-    bg: "#EBF3FE",
-    fg: "#16539A",
-    border: "#BFDBFE",
+    bg: "var(--color-dlg-bot-bg)",
+    fg: "var(--color-dlg-bot-fg)",
+    border: "var(--color-dlg-bot-border)",
   },
   {
     id: "closed_by_bot",
     label: "Закрыт ботом",
     hot: false,
-    bg: "#E6F5ED",
-    fg: "#156B3B",
-    border: "#BBF7D0",
+    bg: "var(--color-dlg-closed-bot-bg)",
+    fg: "var(--color-dlg-closed-bot-fg)",
+    border: "var(--color-dlg-closed-bot-border)",
   },
   {
     id: "closed",
     label: "Закрыт",
     hot: false,
-    bg: "#EEF1F4",
-    fg: "#5A6876",
-    border: "#DCE3EA",
+    bg: "var(--color-dlg-closed-bg)",
+    fg: "var(--color-dlg-closed-fg)",
+    border: "var(--color-dlg-closed-border)",
   },
 ] as const;
 
@@ -656,12 +656,28 @@ export interface ProjectStateConfig {
   fg: string;
 }
 
-/** Статус-бейджи проектов внедрения (цвета из прототипа `112.html`). */
+/** Статус-бейджи проектов внедрения (значения управляются токенами в `index.css`). */
 export const PROJECT_STATES: Record<ProjectStateId, ProjectStateConfig> = {
-  prod: { label: "Прод", bg: "#E2F4EA", fg: "#156B3B" },
-  test: { label: "Тест", bg: "#FFF4D6", fg: "#6B4E00" },
-  pilot: { label: "Пилот", bg: "#E3EEFB", fg: "#16539A" },
-  dev: { label: "Разработка", bg: "#F0F3F7", fg: "#33414E" },
+  prod: {
+    label: "Прод",
+    bg: "var(--color-proj-prod-bg)",
+    fg: "var(--color-proj-prod-fg)",
+  },
+  test: {
+    label: "Тест",
+    bg: "var(--color-proj-test-bg)",
+    fg: "var(--color-proj-test-fg)",
+  },
+  pilot: {
+    label: "Пилот",
+    bg: "var(--color-proj-pilot-bg)",
+    fg: "var(--color-proj-pilot-fg)",
+  },
+  dev: {
+    label: "Разработка",
+    bg: "var(--color-proj-dev-bg)",
+    fg: "var(--color-proj-dev-fg)",
+  },
 };
 
 export interface AnalyticsBucket {

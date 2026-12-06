@@ -123,11 +123,11 @@ export function ProjectsPage({ user, searchQuery = "", realtimeTick = 0 }: Proje
   if (!canAccess) {
     return (
       <div className="flex flex-1 items-center justify-center p-6">
-        <div className="flex max-w-md items-start gap-3 rounded-lg border border-[#DCE3EA] bg-white p-5 text-sm">
-          <Lock className="mt-0.5 h-5 w-5 shrink-0 text-[#5A6876]" />
+        <div className="flex max-w-md items-start gap-3 rounded-2xl border border-primary/20 bg-surface p-5 text-sm shadow-sm">
+          <Lock className="mt-0.5 h-5 w-5 shrink-0 text-muted" />
           <div>
-            <div className="font-semibold text-[#1B2733]">Раздел недоступен</div>
-            <p className="mt-1 text-[#5A6876]">
+            <div className="font-semibold text-ink">Раздел недоступен</div>
+            <p className="mt-1 text-muted">
               Проекты внедрения не показываются роли «Поддержка TopMD».
             </p>
           </div>
@@ -141,8 +141,8 @@ export function ProjectsPage({ user, searchQuery = "", realtimeTick = 0 }: Proje
       <div className="mx-auto flex max-w-6xl flex-col gap-4">
         <div className="flex flex-wrap items-center gap-3">
           <div>
-            <h1 className="text-lg font-semibold text-[#1B2733]">Проекты</h1>
-            <p className="text-xs text-[#5A6876]">
+            <h1 className="text-lg font-semibold text-ink">Проекты</h1>
+            <p className="text-xs text-muted">
               {canManage
                 ? "Проекты внедрения по всем клиникам и платформе TopMD"
                 : `Проекты внедрения: ${user.organization_name}`}
@@ -161,7 +161,7 @@ export function ProjectsPage({ user, searchQuery = "", realtimeTick = 0 }: Proje
         {error && (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-md border border-[#F8C6C6] bg-[#FDE8E8] px-3 py-2 text-xs text-[#B42323]"
+            className="flex items-start gap-2 rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-strong"
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{error}</span>
@@ -169,16 +169,16 @@ export function ProjectsPage({ user, searchQuery = "", realtimeTick = 0 }: Proje
         )}
 
         {loading ? (
-          <div className="flex items-center justify-center gap-2 p-8 text-sm text-[#5A6876]">
-            <Loader2 className="h-4 w-4 animate-spin text-[#1769C2]" />
+          <div className="flex items-center justify-center gap-2 p-8 text-sm text-muted">
+            <Loader2 className="h-4 w-4 animate-spin text-primary" />
             Загружаем проекты...
           </div>
         ) : visible.length === 0 ? (
-          <div className="rounded-[10px] border border-[#DCE3EA] bg-white p-8 text-center text-sm text-[#5A6876]">
+          <div className="rounded-2xl border border-primary/20 bg-surface p-8 text-center text-sm text-muted shadow-sm">
             Проектов не найдено
           </div>
         ) : (
-          <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(300px,1fr))]">
+          <div className="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(300px,1fr))]">
             {visible.map((p) => {
               const state = PROJECT_STATES[p.state] ?? PROJECT_STATES.dev;
               return (
@@ -186,18 +186,20 @@ export function ProjectsPage({ user, searchQuery = "", realtimeTick = 0 }: Proje
                   key={p.id}
                   data-testid="project-card"
                   aria-label={`${p.organization_name}: ${p.name}`}
-                  className="flex flex-col gap-2.5 rounded-[10px] border border-[#DCE3EA] bg-white p-4"
+                  className="flex flex-col gap-2.5 rounded-2xl border border-primary/20 bg-surface p-5 shadow-sm transition-shadow hover:shadow-md"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-xs text-[#5A6876]">{p.organization_name}</div>
-                      <h2 className="text-[15px] font-semibold leading-snug text-[#1B2733]">
+                      <div className="text-[11px] font-semibold tracking-wider text-muted uppercase">
+                        {p.organization_name}
+                      </div>
+                      <h2 className="mt-0.5 text-[15px] font-semibold leading-snug text-ink">
                         {p.name}
                       </h2>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                       <span
-                        className="whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold"
+                        className="whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold"
                         style={{ backgroundColor: state.bg, color: state.fg }}
                       >
                         {state.label}
@@ -208,7 +210,7 @@ export function ProjectsPage({ user, searchQuery = "", realtimeTick = 0 }: Proje
                           onClick={() => openEdit(p)}
                           aria-label={`Редактировать проект «${p.name}»`}
                           title="Редактировать проект"
-                          className="rounded-md p-1 text-[#5A6876] transition-colors hover:bg-[#EEF2F6] hover:text-[#1B2733] cursor-pointer"
+                          className="rounded-full p-1.5 text-muted transition-colors hover:bg-surface-subtle hover:text-ink cursor-pointer"
                         >
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
@@ -221,7 +223,7 @@ export function ProjectsPage({ user, searchQuery = "", realtimeTick = 0 }: Proje
                       {p.tags.map((tag) => (
                         <span
                           key={tag}
-                          className="rounded-md bg-[#F0F3F7] px-2 py-0.5 text-xs text-[#33414E]"
+                          className="rounded-full bg-surface-muted px-2.5 py-0.5 text-xs text-body"
                         >
                           {tag}
                         </span>
@@ -229,22 +231,29 @@ export function ProjectsPage({ user, searchQuery = "", realtimeTick = 0 }: Proje
                     </div>
                   )}
 
-                  <div className="text-[13px] text-[#33414E]">
-                    <span className="text-[#5A6876]">Сейчас: </span>
+                  <div className="text-[13px] text-body">
+                    <span className="text-muted">Сейчас: </span>
                     {displayOrDash(p.current_status)}
                   </div>
-                  <div className="text-[13px] text-[#33414E]">
-                    <span className="text-[#5A6876]">Следующий шаг: </span>
+                  <div className="text-[13px] text-body">
+                    <span className="text-muted">Следующий шаг: </span>
                     {displayOrDash(p.next_step)}
                   </div>
 
-                  <div className="mt-auto flex justify-between border-t border-[#E6EBF0] pt-2.5 text-xs text-[#5A6876]">
+                  <div className="mt-auto flex justify-between border-t border-divider pt-2.5 text-xs text-muted">
                     <span>
-                      Заявок: <b className="text-[#1B2733]">{p.leads_count}</b>
-                      {p.active_leads_count > 0 && ` (в работе ${p.active_leads_count})`}
+                      Заявок:{" "}
+                      <b className="font-mono text-ink tabular-nums">
+                        {p.leads_count}
+                      </b>
+                      {p.active_leads_count > 0 &&
+                        ` (в работе ${p.active_leads_count})`}
                     </span>
                     <span>
-                      Задач открыто: <b className="text-[#1B2733]">{p.open_tasks_count}</b>
+                      Задач открыто:{" "}
+                      <b className="font-mono text-ink tabular-nums">
+                        {p.open_tasks_count}
+                      </b>
                     </span>
                   </div>
                 </article>

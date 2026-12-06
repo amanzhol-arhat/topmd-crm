@@ -130,9 +130,9 @@ export function PlaceholderSection({
           <CardHeader className="flex flex-row items-center justify-between gap-4">
             <div className="flex items-center gap-2.5">
               {info.isV2 ? (
-                <Sparkles className="h-5 w-5 text-[#1769C2]" />
+                <Sparkles className="h-5 w-5 text-primary" />
               ) : (
-                <Clock className="h-5 w-5 text-[#1769C2]" />
+                <Clock className="h-5 w-5 text-primary" />
               )}
               <CardTitle className="text-lg">{info.title}</CardTitle>
             </div>
@@ -141,12 +141,12 @@ export function PlaceholderSection({
             </Badge>
           </CardHeader>
           <CardContent className="space-y-5">
-            <p className="text-sm leading-relaxed text-[#33414E]">
+            <p className="text-sm leading-relaxed text-body">
               {info.description}
             </p>
 
-            <div className="rounded-lg border border-[#E6EBF0] bg-[#F8FAFC] p-4">
-              <div className="mb-2.5 text-xs font-semibold tracking-wide text-[#5A6876] uppercase">
+            <div className="rounded-xl border border-primary/15 bg-surface-subtle p-4">
+              <div className="mb-2.5 text-[11px] font-semibold tracking-widest text-muted uppercase">
                 {info.isV2
                   ? "Что войдёт в следующий этап (v2)"
                   : "Запланированный функционал раздела"}
@@ -155,9 +155,9 @@ export function PlaceholderSection({
                 {info.items.map((item) => (
                   <li
                     key={item}
-                    className="flex items-start gap-2.5 text-sm text-[#1B2733]"
+                    className="flex items-start gap-2.5 text-sm text-ink"
                   >
-                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#23955B]" />
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />
                     <span>{item}</span>
                   </li>
                 ))}

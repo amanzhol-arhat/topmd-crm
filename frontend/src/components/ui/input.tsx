@@ -8,7 +8,7 @@ export function Input({
   return (
     <input
       className={cn(
-        "flex h-9 w-full rounded-md border border-[#DCE3EA] bg-white px-3 py-1.5 text-sm text-[#1B2733] placeholder:text-[#5A6876]/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1769C2]/40 focus-visible:border-[#1769C2] disabled:cursor-not-allowed disabled:bg-[#EEF2F6] disabled:opacity-70",
+        "flex h-9 w-full rounded-xl border border-default bg-surface px-3 py-1.5 text-sm text-ink placeholder:text-muted/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 focus-visible:border-primary disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-70",
         className,
       )}
       {...props}
@@ -23,7 +23,7 @@ export function Textarea({
   return (
     <textarea
       className={cn(
-        "flex min-h-[76px] w-full rounded-md border border-[#DCE3EA] bg-white px-3 py-2 text-sm text-[#1B2733] placeholder:text-[#5A6876]/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1769C2]/40 focus-visible:border-[#1769C2] disabled:cursor-not-allowed disabled:bg-[#EEF2F6] disabled:opacity-70",
+        "flex min-h-[76px] w-full rounded-xl border border-default bg-surface px-3 py-2 text-sm text-ink placeholder:text-muted/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 focus-visible:border-primary disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-70",
         className,
       )}
       {...props}

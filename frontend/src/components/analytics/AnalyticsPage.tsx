@@ -75,9 +75,9 @@ function HorizontalBars({ title, testId, buckets, colorFor, showAmount }: BarCha
   return (
     <section
       data-testid={testId}
-      className="flex flex-col gap-3 rounded-[10px] border border-[#DCE3EA] bg-white p-4"
+      className="flex flex-col gap-3 rounded-2xl border border-primary/20 bg-surface p-5 shadow-sm"
     >
-      <h2 className="text-[15px] font-semibold text-[#1B2733]">{title}</h2>
+      <h2 className="text-[15px] font-semibold text-ink">{title}</h2>
       <ul className="flex flex-col gap-2.5">
         {buckets.map((b) => {
           const widthPct = b.count === 0 ? 0 : Math.max(2, (b.count / max) * 100);
@@ -90,19 +90,19 @@ function HorizontalBars({ title, testId, buckets, colorFor, showAmount }: BarCha
               tabIndex={0}
               aria-label={tooltip}
               data-testid={`${testId}-${b.key}`}
-              className="group relative grid grid-cols-[120px_1fr_40px] items-center gap-2.5 rounded text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-[#1769C2]/30"
+              className="group relative grid grid-cols-[120px_1fr_40px] items-center gap-2.5 rounded text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
             >
-              <span className="truncate text-[#33414E]">{b.label}</span>
-              <span className="h-3 overflow-hidden rounded-md bg-[#EEF2F6]">
+              <span className="truncate text-body">{b.label}</span>
+              <span className="h-3 overflow-hidden rounded-full bg-surface-subtle">
                 <span
-                  className="block h-full rounded-r transition-[width] duration-300 group-hover:brightness-90"
+                  className="block h-full rounded-full transition-[width] duration-300 group-hover:brightness-90"
                   style={{ width: `${widthPct}%`, backgroundColor: colorFor(b.key) }}
                 />
               </span>
-              <b className="text-right text-[#1B2733]">{b.count}</b>
+              <b className="text-right font-mono text-ink tabular-nums">{b.count}</b>
               <span
                 role="tooltip"
-                className="pointer-events-none absolute -top-7 left-[130px] z-10 hidden whitespace-nowrap rounded-md bg-[#1B2733] px-2 py-1 text-[11px] text-white shadow group-hover:block group-focus-visible:block"
+                className="pointer-events-none absolute -top-7 left-[130px] z-10 hidden whitespace-nowrap rounded-lg bg-sidebar px-2.5 py-1 font-mono text-[11px] text-white shadow group-hover:block group-focus-visible:block"
               >
                 {tooltip}
               </span>
@@ -146,11 +146,11 @@ export function AnalyticsPage({ user, realtimeTick = 0 }: AnalyticsPageProps) {
       <div className="mx-auto flex max-w-6xl flex-col gap-4">
         <div className="flex flex-wrap items-end justify-between gap-2">
           <div>
-            <h1 className="text-lg font-semibold text-[#1B2733]">Аналитика</h1>
-            <p className="text-xs text-[#5A6876]">{scopeNote}</p>
+            <h1 className="text-lg font-semibold text-ink">Аналитика</h1>
+            <p className="text-xs text-muted">{scopeNote}</p>
           </div>
           {summary && (
-            <span className="text-xs text-[#8B98A6]">
+            <span className="font-mono text-xs text-subtle tabular-nums">
               Обновлено {formatDateTime(summary.generated_at)}
             </span>
           )}
@@ -159,7 +159,7 @@ export function AnalyticsPage({ user, realtimeTick = 0 }: AnalyticsPageProps) {
         {error && (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-md border border-[#F8C6C6] bg-[#FDE8E8] px-3 py-2 text-xs text-[#B42323]"
+            className="flex items-start gap-2 rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-strong"
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{error}</span>
@@ -167,27 +167,31 @@ export function AnalyticsPage({ user, realtimeTick = 0 }: AnalyticsPageProps) {
         )}
 
         {loading && !summary ? (
-          <div className="flex items-center justify-center gap-2 p-8 text-sm text-[#5A6876]">
-            <Loader2 className="h-4 w-4 animate-spin text-[#1769C2]" />
+          <div className="flex items-center justify-center gap-2 p-8 text-sm text-muted">
+            <Loader2 className="h-4 w-4 animate-spin text-primary" />
             Считаем показатели...
           </div>
         ) : summary ? (
           <>
-            <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(200px,1fr))]">
+            <div className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(200px,1fr))]">
               {buildKpiCards(summary).map((k) => (
                 <div
                   key={k.id}
                   data-testid={`kpi-${k.id}`}
-                  className="flex flex-col gap-1 rounded-[10px] border border-[#DCE3EA] bg-white p-4"
+                  className="flex flex-col gap-1.5 rounded-2xl border border-primary/20 bg-surface p-5 shadow-sm"
                 >
-                  <span className="text-[13px] text-[#5A6876]">{k.label}</span>
-                  <span className="text-2xl font-semibold text-[#1B2733]">{k.value}</span>
-                  <span className="text-xs text-[#5A6876]">{k.note}</span>
+                  <span className="text-[11px] font-semibold tracking-widest text-muted uppercase">
+                    {k.label}
+                  </span>
+                  <span className="font-mono text-2xl font-semibold text-ink tabular-nums">
+                    {k.value}
+                  </span>
+                  <span className="text-xs text-muted">{k.note}</span>
                 </div>
               ))}
             </div>
 
-            <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(320px,1fr))]">
+            <div className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(320px,1fr))]">
               <HorizontalBars
                 title="Заявки по этапам"
                 testId="stage-bars"
@@ -195,14 +199,20 @@ export function AnalyticsPage({ user, realtimeTick = 0 }: AnalyticsPageProps) {
                   ...b,
                   label: STAGE_BY_ID[b.key as LeadStageId]?.label ?? b.label,
                 }))}
-                colorFor={(key) => STAGE_BY_ID[key as LeadStageId]?.color ?? "#6B7884"}
+                colorFor={(key) =>
+                  STAGE_BY_ID[key as LeadStageId]?.color ??
+                  "var(--color-stage-nocall)"
+                }
                 showAmount
               />
               <HorizontalBars
                 title="Откуда приходят заявки"
                 testId="channel-bars"
                 buckets={summary.by_channel}
-                colorFor={(key) => CHANNELS[key as LeadChannelId]?.fg ?? "#6B7884"}
+                colorFor={(key) =>
+                  CHANNELS[key as LeadChannelId]?.fg ??
+                  "var(--color-stage-nocall)"
+                }
               />
             </div>
           </>

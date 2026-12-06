@@ -21,7 +21,7 @@ interface CreateTaskModalProps {
 }
 
 const SELECT_CLASS =
-  "h-9 w-full rounded-md border border-[#DCE3EA] bg-white px-3 text-sm text-[#1B2733] focus:border-[#1769C2] focus:outline-none focus:ring-2 focus:ring-[#1769C2]/20";
+  "h-9 w-full rounded-xl border border-default bg-surface px-3 text-sm text-ink focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20";
 
 export function CreateTaskModal({
   open,
@@ -110,7 +110,7 @@ export function CreateTaskModal({
         {error && (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-md border border-[#F8C6C6] bg-[#FDE8E8] px-3 py-2 text-xs text-[#B42323]"
+            className="flex items-start gap-2 rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-strong"
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{error}</span>
@@ -118,7 +118,7 @@ export function CreateTaskModal({
         )}
 
         <div className="space-y-1">
-          <label htmlFor="create-task-title" className="block text-xs font-medium text-[#33414E]">
+          <label htmlFor="create-task-title" className="block text-xs font-medium text-body">
             Задача *
           </label>
           <Input
@@ -131,7 +131,7 @@ export function CreateTaskModal({
         </div>
 
         <div className="space-y-1">
-          <label htmlFor="create-task-project" className="block text-xs font-medium text-[#33414E]">
+          <label htmlFor="create-task-project" className="block text-xs font-medium text-body">
             Проект
           </label>
           <select
@@ -151,7 +151,7 @@ export function CreateTaskModal({
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1">
-            <label htmlFor="create-task-assignee" className="block text-xs font-medium text-[#33414E]">
+            <label htmlFor="create-task-assignee" className="block text-xs font-medium text-body">
               Ответственный
             </label>
             <Input
@@ -163,7 +163,7 @@ export function CreateTaskModal({
             />
           </div>
           <div className="space-y-1">
-            <label htmlFor="create-task-due" className="block text-xs font-medium text-[#33414E]">
+            <label htmlFor="create-task-due" className="block text-xs font-medium text-body">
               Срок (Алматы)
             </label>
             <Input
@@ -175,7 +175,7 @@ export function CreateTaskModal({
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-[#E6EBF0] pt-3">
+        <div className="flex items-center justify-end gap-2 border-t border-divider pt-3">
           <Button type="button" variant="outline" onClick={handleClose}>
             Отмена
           </Button>

@@ -5,7 +5,7 @@ export function Card({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
   return (
     <div
       className={cn(
-        "rounded-lg border border-[#DCE3EA] bg-white shadow-xs",
+        "rounded-2xl border border-primary/20 bg-surface shadow-sm",
         className,
       )}
       {...props}
@@ -19,7 +19,7 @@ export function CardHeader({
 }: HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={cn("flex flex-col space-y-1 border-b border-[#E6EBF0] p-4", className)}
+      className={cn("flex flex-col space-y-1 border-b border-divider p-4", className)}
       {...props}
     />
   );
@@ -31,7 +31,7 @@ export function CardTitle({
 }: HTMLAttributes<HTMLHeadingElement>) {
   return (
     <h2
-      className={cn("text-base font-semibold text-[#1B2733]", className)}
+      className={cn("text-base font-semibold text-ink", className)}
       {...props}
     />
   );

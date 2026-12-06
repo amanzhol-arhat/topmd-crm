@@ -137,7 +137,7 @@ describe("TasksPage", () => {
     const row = (await screen.findByText("Перезвонить по ночной заявке L-1041")).closest("li")!;
     expect(within(row).getByText("L-1041")).toBeInTheDocument();
     expect(within(row).getByText("Голосовой агент (входящие)")).toBeInTheDocument();
-    expect(within(row).getByTestId("task-due")).toHaveClass("text-[#B42323]");
+    expect(within(row).getByTestId("task-due")).toHaveClass("text-danger-strong");
     expect(screen.getByTestId("tasks-overdue-count")).toHaveTextContent("2");
     await waitFor(() => expect(onOverdueSync).toHaveBeenLastCalledWith(2));
 

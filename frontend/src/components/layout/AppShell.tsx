@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { TopmdEmblem } from "@/components/ui/TopmdLogo";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatRoleLabel, getInitials } from "@/lib/format";
@@ -129,22 +130,22 @@ export function AppShell({
   };
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[#EEF2F6] text-[#1B2733]">
-      {/* Left Sidebar (#0E2A3E) */}
+    <div className="flex h-screen overflow-hidden bg-page text-ink">
+      {/* Left Sidebar */}
       <aside
         aria-label="Основная навигация"
-        className="flex w-[228px] shrink-0 flex-col bg-[#0E2A3E] text-[#C9D6E2]"
+        className="flex w-[228px] shrink-0 flex-col bg-sidebar text-sidebar-text"
       >
         <div className="border-b border-white/10 px-4 py-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#1769C2] text-xs font-bold text-white">
-              TM
+            <div className="flex h-9 w-11 shrink-0 items-center justify-center rounded-xl bg-accent-green/20 px-1.5 text-white ring-1 ring-accent-mint/30">
+              <TopmdEmblem className="h-4 w-auto" />
             </div>
             <div className="min-w-0">
-              <div className="truncate text-[15px] font-semibold leading-tight text-white">
+              <div className="truncate text-[15px] font-semibold leading-tight text-sidebar-active-text">
                 TopMD CRM
               </div>
-              <div className="truncate text-[11px] text-[#C9D6E2]/75">
+              <div className="truncate text-[11px] text-sidebar-text/80">
                 {user.organization_name}
               </div>
             </div>
@@ -165,10 +166,10 @@ export function AppShell({
                     onClick={() => handleSelectNavSection(item.id)}
                     aria-current={isActive ? "page" : undefined}
                     className={cn(
-                      "flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-[13.5px] transition-colors cursor-pointer",
+                      "flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-[13.5px] transition-colors cursor-pointer",
                       isActive
-                        ? "bg-[#1B4361] font-medium text-white"
-                        : "text-[#C9D6E2] hover:bg-white/6 hover:text-white",
+                        ? "bg-sidebar-active font-medium text-sidebar-active-text ring-1 ring-accent-mint/20"
+                        : "text-sidebar-text hover:bg-white/6 hover:text-sidebar-active-text",
                     )}
                   >
                     <span className="flex items-center gap-2.5 truncate">
@@ -178,7 +179,7 @@ export function AppShell({
                     {count > 0 && (
                       <span
                         data-testid={`nav-badge-${item.id}`}
-                        className="ml-2 inline-flex min-w-[20px] items-center justify-center rounded-full bg-[#D93636] px-1.5 py-0.5 text-[11px] font-semibold leading-none text-white"
+                        className="ml-2 inline-flex min-w-[20px] items-center justify-center rounded-full bg-danger px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-none text-white tabular-nums"
                       >
                         {count}
                       </span>
@@ -189,7 +190,7 @@ export function AppShell({
             })}
           </ul>
 
-          <div className="mt-5 mb-1.5 px-3 text-[10px] font-semibold tracking-wider text-[#C9D6E2]/55 uppercase">
+          <div className="mt-5 mb-1.5 px-3 text-[10px] font-semibold tracking-widest text-sidebar-text/60 uppercase">
             Следующий этап
           </div>
           <ul className="space-y-0.5">
@@ -204,17 +205,17 @@ export function AppShell({
                     onClick={() => handleSelectNavSection(item.id)}
                     aria-current={isActive ? "page" : undefined}
                     className={cn(
-                      "flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-[13.5px] transition-colors cursor-pointer",
+                      "flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-[13.5px] transition-colors cursor-pointer",
                       isActive
-                        ? "bg-[#1B4361] font-medium text-white"
-                        : "text-[#C9D6E2]/80 hover:bg-white/6 hover:text-white",
+                        ? "bg-sidebar-active font-medium text-sidebar-active-text ring-1 ring-accent-mint/20"
+                        : "text-sidebar-text/80 hover:bg-white/6 hover:text-sidebar-active-text",
                     )}
                   >
                     <span className="flex items-center gap-2.5 truncate">
                       <Icon className="h-4 w-4 shrink-0 opacity-75" />
                       <span className="truncate">{item.label}</span>
                     </span>
-                    <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-[#C9D6E2]/80">
+                    <span className="rounded-full bg-white/10 px-2 py-0.5 font-mono text-[10px] font-medium text-accent-mint/90">
                       v2
                     </span>
                   </button>
@@ -224,10 +225,10 @@ export function AppShell({
           </ul>
         </nav>
 
-        <div className="border-t border-white/10 px-3 py-3 text-[11px] text-[#C9D6E2]/70">
+        <div className="border-t border-white/10 px-3 py-3 text-[11px] text-sidebar-text/75">
           <div className="flex items-center justify-between">
             <span>Часовой пояс</span>
-            <span className="font-medium text-[#C9D6E2]">Asia/Almaty</span>
+            <span className="font-mono text-[11px] font-medium text-accent-mint">Asia/Almaty</span>
           </div>
         </div>
       </aside>
@@ -235,10 +236,10 @@ export function AppShell({
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Top Header */}
-        <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[#DCE3EA] bg-white px-5">
+        <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-default bg-surface px-5">
           {/* Global Search */}
           <div className="relative w-full max-w-md">
-            <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-[#5A6876]" />
+            <Search className="pointer-events-none absolute top-2.5 left-3.5 h-4 w-4 text-muted" />
             <input
               type="search"
               value={searchQuery}
@@ -250,14 +251,14 @@ export function AppShell({
               }}
               placeholder="пациент, телефон, врач, заявка"
               aria-label="Глобальный поиск"
-              className="h-9 w-full rounded-md border border-[#DCE3EA] bg-[#F8FAFC] pr-8 pl-9 text-sm text-[#1B2733] placeholder:text-[#5A6876]/80 transition-colors focus:border-[#1769C2] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1769C2]/25"
+              className="h-9 w-full rounded-full border border-default bg-page pr-8 pl-9 text-sm text-ink placeholder:text-muted/80 transition-colors focus:border-primary focus:bg-surface focus:outline-none focus:ring-2 focus:ring-primary/25"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => onSearchChange("")}
                 aria-label="Очистить поиск"
-                className="absolute top-2 right-2 rounded p-0.5 text-[#5A6876] hover:bg-[#EEF2F6] hover:text-[#1B2733] cursor-pointer"
+                className="absolute top-2 right-2.5 rounded-full p-0.5 text-muted hover:bg-surface-subtle hover:text-ink cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -269,7 +270,7 @@ export function AppShell({
             {isDemoSource && (
               <Badge
                 variant="warning"
-                className="border border-[#F59E0B]/30 px-2.5 py-1 text-xs font-medium"
+                className="border border-accent-gold/40 px-2.5 py-1 text-xs font-medium"
               >
                 Демо-данные
               </Badge>
@@ -278,7 +279,7 @@ export function AppShell({
             {user.pii_masked && (
               <Badge
                 variant="default"
-                className="gap-1 px-2.5 py-1 text-xs font-medium"
+                className="gap-1 border border-primary/20 px-2.5 py-1 text-xs font-medium"
               >
                 <Shield className="h-3 w-3" />
                 PII Masking
@@ -292,13 +293,13 @@ export function AppShell({
                 data-testid="notifications-bell"
                 onClick={() => setNotifOpen((prev) => !prev)}
                 aria-label="Уведомления"
-                className="relative flex h-9 w-9 items-center justify-center rounded-md border border-[#DCE3EA] bg-white text-[#33414E] transition-colors hover:bg-[#EEF2F6] cursor-pointer"
+                className="relative flex h-9 w-9 items-center justify-center rounded-full border border-primary/20 bg-surface text-body transition-colors hover:bg-surface-subtle cursor-pointer"
               >
                 <Bell className="h-4 w-4" />
                 {totalNotifications > 0 && (
                   <span
                     data-testid="notifications-bell-badge"
-                    className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#D93636] px-1 text-[10px] font-semibold text-white"
+                    className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-danger px-1 font-mono text-[10px] font-semibold text-white tabular-nums"
                   >
                     {totalNotifications}
                   </span>
@@ -308,36 +309,36 @@ export function AppShell({
               {notifOpen && (
                 <div
                   data-testid="notifications-popover"
-                  className="absolute right-0 z-40 mt-2 w-72 rounded-lg border border-[#DCE3EA] bg-white p-3 shadow-lg"
+                  className="absolute right-0 z-40 mt-2 w-72 rounded-2xl border border-primary/20 bg-surface p-3 shadow-lg"
                 >
-                  <div className="mb-2 flex items-center justify-between gap-2 border-b border-[#E6EBF0] pb-2">
-                    <span className="text-xs font-semibold text-[#1B2733]">
+                  <div className="mb-2 flex items-center justify-between gap-2 border-b border-divider pb-2">
+                    <span className="text-[11px] font-semibold tracking-widest text-ink uppercase">
                       {isSupport ? "Системные уведомления" : "Уведомления"}
                     </span>
                     {totalNotifications > 0 ? (
                       <button
                         type="button"
                         onClick={() => onMarkAllRead?.()}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1769C2] hover:underline cursor-pointer"
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline cursor-pointer"
                       >
                         <CheckCheck className="h-3 w-3" />
                         Прочитать все
                       </button>
                     ) : (
-                      <span className="text-[11px] text-[#5A6876]">
+                      <span className="font-mono text-[11px] text-muted tabular-nums">
                         Всего: 0
                       </span>
                     )}
                   </div>
                   {totalNotifications === 0 ? (
-                    <div className="py-3 text-center text-xs text-[#5A6876]">
+                    <div className="py-3 text-center text-xs text-muted">
                       <div>
                         {isSupport
                           ? "Системных уведомлений нет"
                           : "Новых уведомлений нет"}
                       </div>
                       {isSupport && (
-                        <div className="mt-1 text-[11px] text-[#5A6876]/80">
+                        <div className="mt-1 text-[11px] text-muted/80">
                           Клиентские заявки и сообщения скрыты для роли поддержки
                         </div>
                       )}
@@ -351,15 +352,15 @@ export function AppShell({
                           data-testid="system-notification-item"
                           onClick={() => onMarkSystemRead?.(item.id)}
                           title="Отметить как прочитанное"
-                          className="flex w-full items-start gap-2 rounded-md border border-[#F5C2C2] bg-[#FEECEC] px-2.5 py-2 text-left text-xs transition-colors hover:bg-[#FCDADA] cursor-pointer"
+                          className="flex w-full items-start gap-2 rounded-xl border border-danger-border-strong bg-danger-subtle px-2.5 py-2 text-left text-xs transition-colors hover:bg-danger-hover cursor-pointer"
                         >
-                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#B42323]" />
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger-strong" />
                           <div className="min-w-0 flex-1">
-                            <div className="font-medium text-[#B42323]">
+                            <div className="font-medium text-danger-strong">
                               {item.title}
                             </div>
                             {item.detail && (
-                              <div className="mt-0.5 text-[11px] text-[#5A6876]">
+                              <div className="mt-0.5 text-[11px] text-muted">
                                 {item.detail}
                               </div>
                             )}
@@ -374,16 +375,16 @@ export function AppShell({
                             onSelectSection("leads");
                             setNotifOpen(false);
                           }}
-                          className="flex w-full items-center justify-between rounded-md bg-[#F8FAFC] px-2.5 py-2 text-left text-xs hover:bg-[#EEF2F6] cursor-pointer"
+                          className="flex w-full items-center justify-between rounded-xl bg-page px-2.5 py-2 text-left text-xs hover:bg-surface-subtle cursor-pointer"
                         >
-                          <span className="flex items-center gap-2 text-[#1B2733]">
+                          <span className="flex items-center gap-2 text-ink">
                             <span
                               aria-hidden="true"
-                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#1769C2]"
+                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-green"
                             />
                             Новые заявки
                           </span>
-                          <span className="rounded-full bg-[#D93636] px-2 py-0.5 text-[11px] font-semibold text-white">
+                          <span className="rounded-full bg-danger px-2 py-0.5 font-mono text-[11px] font-semibold text-white tabular-nums">
                             {unreadNewLeads}
                           </span>
                         </button>
@@ -396,16 +397,16 @@ export function AppShell({
                             onSelectSection("dialogs");
                             setNotifOpen(false);
                           }}
-                          className="flex w-full items-center justify-between rounded-md bg-[#F8FAFC] px-2.5 py-2 text-left text-xs hover:bg-[#EEF2F6] cursor-pointer"
+                          className="flex w-full items-center justify-between rounded-xl bg-page px-2.5 py-2 text-left text-xs hover:bg-surface-subtle cursor-pointer"
                         >
-                          <span className="flex items-center gap-2 text-[#1B2733]">
+                          <span className="flex items-center gap-2 text-ink">
                             <span
                               aria-hidden="true"
-                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#1769C2]"
+                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-green"
                             />
                             Диалоги: нужен оператор
                           </span>
-                          <span className="rounded-full bg-[#D93636] px-2 py-0.5 text-[11px] font-semibold text-white">
+                          <span className="rounded-full bg-danger px-2 py-0.5 font-mono text-[11px] font-semibold text-white tabular-nums">
                             {unreadDialogs}
                           </span>
                         </button>
@@ -418,16 +419,16 @@ export function AppShell({
                             onSelectSection("tasks");
                             setNotifOpen(false);
                           }}
-                          className="flex w-full items-center justify-between rounded-md bg-[#F8FAFC] px-2.5 py-2 text-left text-xs hover:bg-[#EEF2F6] cursor-pointer"
+                          className="flex w-full items-center justify-between rounded-xl bg-page px-2.5 py-2 text-left text-xs hover:bg-surface-subtle cursor-pointer"
                         >
-                          <span className="flex items-center gap-2 text-[#1B2733]">
+                          <span className="flex items-center gap-2 text-ink">
                             <span
                               aria-hidden="true"
-                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#1769C2]"
+                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-green"
                             />
                             Просроченные задачи
                           </span>
-                          <span className="rounded-full bg-[#D93636] px-2 py-0.5 text-[11px] font-semibold text-white">
+                          <span className="rounded-full bg-danger px-2 py-0.5 font-mono text-[11px] font-semibold text-white tabular-nums">
                             {unreadOverdueTasks}
                           </span>
                         </button>
@@ -438,18 +439,18 @@ export function AppShell({
               )}
             </div>
 
-            <div className="h-6 w-px bg-[#E6EBF0]" />
+            <div className="h-6 w-px bg-divider" />
 
             {/* User Profile + Logout */}
             <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#0E2A3E] text-xs font-semibold text-white">
+              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-sidebar text-xs font-semibold text-white">
                 {getInitials(user.full_name)}
               </div>
               <div className="hidden text-left leading-tight sm:block">
-                <div className="max-w-[160px] truncate text-xs font-semibold text-[#1B2733]">
+                <div className="max-w-[160px] truncate text-xs font-semibold text-ink">
                   {user.full_name}
                 </div>
-                <div className="text-[11px] text-[#5A6876]">
+                <div className="text-[11px] text-muted">
                   {formatRoleLabel(user.role)}
                 </div>
               </div>

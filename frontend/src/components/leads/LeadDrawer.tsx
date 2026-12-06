@@ -677,7 +677,7 @@ export function LeadDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex justify-end bg-[#0E2A3E]/35 backdrop-blur-[1px]"
+      className="fixed inset-0 z-40 flex justify-end bg-sidebar/35 backdrop-blur-[1px]"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -687,12 +687,12 @@ export function LeadDrawer({
         role="dialog"
         aria-modal="true"
         aria-label={lead ? `Карточка заявки ${lead.code}` : "Карточка заявки"}
-        className="flex h-full w-full max-w-[600px] flex-col border-l border-[#DCE3EA] bg-white shadow-2xl"
+        className="flex h-full w-full max-w-[600px] flex-col border-l border-primary/20 bg-surface shadow-2xl"
       >
         {/* Drawer Header */}
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#E6EBF0] px-5 py-4">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-divider px-5 py-4">
           <div className="flex min-w-0 items-center gap-2.5">
-            <h2 className="text-base font-bold text-[#1B2733]">
+            <h2 className="font-mono text-base font-bold text-ink tabular-nums">
               {lead ? lead.code : "Загрузка..."}
             </h2>
             {channelCfg && (
@@ -704,12 +704,12 @@ export function LeadDrawer({
               </span>
             )}
             {lead?.lead_type && (
-              <span className="truncate text-xs text-[#5A6876]">
+              <span className="truncate text-xs text-muted">
                 {lead.lead_type}
               </span>
             )}
             {lead?.external_ref && (
-              <Badge variant="success" className="gap-1">
+              <Badge variant="success" className="gap-1 font-mono">
                 <CalendarCheck2 className="h-3 w-3" />
                 {lead.external_ref}
               </Badge>
@@ -719,7 +719,7 @@ export function LeadDrawer({
             type="button"
             onClick={onClose}
             aria-label="Закрыть карточку"
-            className="rounded-md p-1.5 text-[#5A6876] transition-colors hover:bg-[#EEF2F6] hover:text-[#1B2733] cursor-pointer"
+            className="rounded-full p-1.5 text-muted transition-colors hover:bg-surface-subtle hover:text-ink cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -728,12 +728,12 @@ export function LeadDrawer({
         {/* Drawer Body */}
         <div className="flex-1 overflow-y-auto p-5">
           {loading && !lead ? (
-            <div className="flex items-center justify-center py-16 text-sm text-[#5A6876]">
-              <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#1769C2]" />
+            <div className="flex items-center justify-center py-16 text-sm text-muted">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin text-primary" />
               Загружаем карточку заявки...
             </div>
           ) : error && !lead ? (
-            <div className="flex items-start gap-2 rounded-md border border-[#F8C6C6] bg-[#FDE8E8] p-3 text-sm text-[#B42323]">
+            <div className="flex items-start gap-2 rounded-md border border-danger-border bg-danger-bg p-3 text-sm text-danger-strong">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>{error}</span>
             </div>
@@ -743,14 +743,14 @@ export function LeadDrawer({
               {error && (
                 <div
                   role="alert"
-                  className="flex items-start gap-2 rounded-md border border-[#F8C6C6] bg-[#FDE8E8] px-3 py-2 text-xs text-[#B42323]"
+                  className="flex items-start gap-2 rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-strong"
                 >
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>{error}</span>
                 </div>
               )}
               {notice && (
-                <div className="flex items-center gap-2 rounded-md border border-[#B7E4C7] bg-[#E2F4EA] px-3 py-2 text-xs font-medium text-[#156B3B]">
+                <div className="flex items-center gap-2 rounded-md border border-success-border bg-success-bg px-3 py-2 text-xs font-medium text-success-strong">
                   <CheckCircle2 className="h-4 w-4 shrink-0" />
                   <span>{notice}</span>
                 </div>
@@ -758,7 +758,7 @@ export function LeadDrawer({
 
               {/* Stage Switcher */}
               <section>
-                <div className="mb-2 text-xs font-semibold tracking-wide text-[#5A6876] uppercase">
+                <div className="mb-2 text-[11px] font-semibold tracking-widest text-muted uppercase">
                   Этап воронки
                 </div>
                 <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
@@ -775,15 +775,14 @@ export function LeadDrawer({
                             ? {
                                 backgroundColor: stage.color,
                                 borderColor: stage.color,
-                                color: "#FFFFFF",
                               }
-                            : { borderColor: "#DCE3EA" }
+                            : undefined
                         }
                         className={cn(
-                          "rounded-md border px-2 py-1.5 text-center text-[11.5px] font-medium transition-colors",
+                          "rounded-full border px-2 py-1.5 text-center text-[11.5px] font-medium transition-colors",
                           active
-                            ? "shadow-xs"
-                            : "bg-white text-[#33414E] hover:bg-[#EEF2F6]",
+                            ? "text-white shadow-xs"
+                            : "border-primary/20 bg-surface text-body hover:bg-surface-subtle",
                           canEdit ? "cursor-pointer" : "cursor-default opacity-80",
                         )}
                       >
@@ -798,7 +797,7 @@ export function LeadDrawer({
               {canEdit && (
                 <section
                   className={cn(
-                    "grid gap-2 rounded-lg border border-[#E6EBF0] bg-[#F8FAFC] p-3",
+                    "grid gap-2 rounded-2xl border border-primary/15 bg-surface-subtle p-3",
                     !has1CBooking && lead.status === "done"
                       ? "grid-cols-1 sm:grid-cols-3"
                       : "grid-cols-1 sm:grid-cols-2",
@@ -824,7 +823,7 @@ export function LeadDrawer({
                         setBookingError(null);
                         setBookingMode((prev) => (prev === "book" ? null : "book"));
                       }}
-                      className="w-full border-[#1769C2]/40 text-[#1769C2] hover:bg-[#E3EEFB]"
+                      className="w-full border-primary/40 text-primary hover:bg-primary-soft"
                     >
                       <Calendar className="h-3.5 w-3.5" />
                       Записать в 1С
@@ -851,7 +850,7 @@ export function LeadDrawer({
                         setManualDoneNote("");
                         setManualDoneModalOpen(true);
                       }}
-                      className="w-full border-[#23955B]/40 text-[#156B3B] hover:bg-[#E6F5ED]"
+                      className="w-full border-success/40 text-success-strong hover:bg-success-subtle"
                     >
                       <Check className="h-3.5 w-3.5" />
                       Записан вне 1С
@@ -864,7 +863,7 @@ export function LeadDrawer({
               {has1CBooking && (
                 <section
                   data-testid="active-1c-booking"
-                  className="space-y-3 rounded-lg border border-[#B7E4C7] bg-[#E6F5ED]/70 p-3.5 text-xs text-[#156B3B]"
+                  className="space-y-3 rounded-2xl border border-success-border bg-success-subtle/80 p-4 text-xs text-success-strong shadow-2xs"
                 >
                   <div className="flex items-start gap-2 min-w-0">
                     <CalendarCheck2 className="mt-0.5 h-4 w-4 shrink-0" />
@@ -873,7 +872,7 @@ export function LeadDrawer({
                         Активная запись в 1С: {lead.external_ref}
                       </div>
                       {activeBookingDetails && (
-                        <div className="mt-0.5 text-[11px] text-[#156B3B]/90">
+                        <div className="mt-0.5 text-[11px] text-success-strong/90">
                           {[
                             activeBookingDetails.doctorName,
                             activeBookingDetails.branchName
@@ -888,7 +887,7 @@ export function LeadDrawer({
                         </div>
                       )}
                       {canEdit && (
-                        <div className="mt-0.5 text-[11px] text-[#33414E]">
+                        <div className="mt-0.5 text-[11px] text-body">
                           Повторная запись заблокирована: перенесите или отмените
                           текущую запись.
                         </div>
@@ -908,7 +907,7 @@ export function LeadDrawer({
                             prev === "reschedule" ? null : "reschedule",
                           );
                         }}
-                        className="w-full border-[#1769C2]/40 bg-white text-[#1769C2] hover:bg-[#E3EEFB]"
+                        className="w-full border-primary/40 bg-surface text-primary hover:bg-primary-soft"
                       >
                         <CalendarClock className="h-3.5 w-3.5" />
                         Перенести
@@ -922,7 +921,7 @@ export function LeadDrawer({
                           setCancelError(null);
                           setCancelModalOpen(true);
                         }}
-                        className="w-full border-[#D93636]/40 bg-white text-[#B42323] hover:bg-[#FDE8E8]"
+                        className="w-full border-danger/40 bg-surface text-danger-strong hover:bg-danger-bg"
                       >
                         <CalendarX2 className="h-3.5 w-3.5" />
                         Отменить запись
@@ -936,16 +935,16 @@ export function LeadDrawer({
               {canEdit && bookingMode && (
                 <section
                   data-testid="booking-1c-panel"
-                  className="rounded-lg border border-[#1769C2]/30 bg-[#F4F8FD] p-4"
+                  className="rounded-2xl border border-primary/25 bg-primary-tint p-4 shadow-2xs"
                 >
                   <div className="mb-3 flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       {bookingMode === "reschedule" ? (
-                        <CalendarClock className="h-4 w-4 text-[#1769C2]" />
+                        <CalendarClock className="h-4 w-4 text-primary" />
                       ) : (
-                        <CalendarCheck2 className="h-4 w-4 text-[#1769C2]" />
+                        <CalendarCheck2 className="h-4 w-4 text-primary" />
                       )}
-                      <h3 className="text-sm font-semibold text-[#1B2733]">
+                      <h3 className="text-sm font-semibold text-ink">
                         {bookingMode === "reschedule"
                           ? `Перенос записи в 1С (${lead.external_ref})`
                           : "Запись в 1С через topmd-middlelayer"}
@@ -962,7 +961,7 @@ export function LeadDrawer({
                   </div>
 
                   {bookingMode === "reschedule" && (
-                    <p className="mb-3 text-xs text-[#33414E]">
+                    <p className="mb-3 text-xs text-body">
                       Текущая запись <strong>{lead.external_ref}</strong> будет
                       отменена в 1С, и сразу создастся новая на выбранного врача
                       и время.
@@ -972,7 +971,7 @@ export function LeadDrawer({
                   {bookingError && (
                     <div
                       role="alert"
-                      className="mb-3 flex items-start gap-2 rounded-md border border-[#F8C6C6] bg-[#FDE8E8] px-3 py-2 text-xs text-[#B42323]"
+                      className="mb-3 flex items-start gap-2 rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-strong"
                     >
                       <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                       <span>{bookingError}</span>
@@ -980,7 +979,7 @@ export function LeadDrawer({
                   )}
 
                   {catalogLoading ? (
-                    <div className="flex items-center py-4 text-xs text-[#5A6876]">
+                    <div className="flex items-center py-4 text-xs text-muted">
                       <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
                       Загружаем врачей и филиалы из 1С...
                     </div>
@@ -990,7 +989,7 @@ export function LeadDrawer({
                         <div className="space-y-1">
                           <label
                             htmlFor="book-doctor"
-                            className="block text-xs font-medium text-[#33414E]"
+                            className="block text-xs font-medium text-body"
                           >
                             Врач и филиал
                           </label>
@@ -998,7 +997,7 @@ export function LeadDrawer({
                             id="book-doctor"
                             value={selectedDoctorId}
                             onChange={(e) => setSelectedDoctorId(e.target.value)}
-                            className="flex h-9 w-full rounded-md border border-[#DCE3EA] bg-white px-2.5 text-xs text-[#1B2733] focus:border-[#1769C2] focus:outline-none"
+                            className="flex h-9 w-full rounded-xl border border-default bg-surface px-2.5 text-xs text-ink focus:border-primary focus:outline-none"
                           >
                             {(catalog?.doctors ?? []).map((doc) => (
                               <option key={doc.id} value={doc.id}>
@@ -1012,7 +1011,7 @@ export function LeadDrawer({
                         <div className="space-y-1">
                           <label
                             htmlFor="book-date"
-                            className="block text-xs font-medium text-[#33414E]"
+                            className="block text-xs font-medium text-body"
                           >
                             Дата приёма (Asia/Almaty)
                           </label>
@@ -1026,11 +1025,11 @@ export function LeadDrawer({
                       </div>
 
                       <div className="space-y-1.5">
-                        <span className="block text-xs font-medium text-[#33414E]">
+                        <span className="block text-xs font-medium text-body">
                           Свободные слоты
                         </span>
                         {slotsLoading ? (
-                          <div className="flex items-center py-2 text-xs text-[#5A6876]">
+                          <div className="flex items-center py-2 text-xs text-muted">
                             <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
                             Загружаем слоты...
                           </div>
@@ -1045,12 +1044,12 @@ export function LeadDrawer({
                                   disabled={!slot.available}
                                   onClick={() => setSelectedSlot(slot.start)}
                                   className={cn(
-                                    "rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
+                                    "rounded-full border px-3 py-1 font-mono text-xs font-medium tabular-nums transition-colors",
                                     !slot.available
-                                      ? "border-[#E6EBF0] bg-[#EEF2F6] text-[#5A6876]/50 line-through cursor-not-allowed"
+                                      ? "border-divider bg-page text-muted/50 line-through cursor-not-allowed"
                                       : isChosen
-                                        ? "border-[#1769C2] bg-[#1769C2] text-white cursor-pointer"
-                                        : "border-[#DCE3EA] bg-white text-[#1B2733] hover:border-[#1769C2] cursor-pointer",
+                                        ? "border-primary bg-primary text-white cursor-pointer"
+                                        : "border-primary/20 bg-surface text-ink hover:border-primary cursor-pointer",
                                   )}
                                 >
                                   {slot.start}
@@ -1059,7 +1058,7 @@ export function LeadDrawer({
                             })}
                           </div>
                         ) : (
-                          <div className="text-xs text-[#5A6876]">
+                          <div className="text-xs text-muted">
                             Свободных слотов на выбранную дату нет
                           </div>
                         )}
@@ -1069,7 +1068,7 @@ export function LeadDrawer({
                         <div className="space-y-1">
                           <label
                             htmlFor="reschedule-reason"
-                            className="block text-xs font-medium text-[#33414E]"
+                            className="block text-xs font-medium text-body"
                           >
                             Причина переноса (опционально)
                           </label>
@@ -1085,7 +1084,7 @@ export function LeadDrawer({
                       <div className="space-y-1">
                         <label
                           htmlFor="book-comment"
-                          className="block text-xs font-medium text-[#33414E]"
+                          className="block text-xs font-medium text-body"
                         >
                           Комментарий к записи (опционально)
                         </label>
@@ -1130,16 +1129,16 @@ export function LeadDrawer({
               )}
 
               {/* Patient & Lead Details Card */}
-              <section className="rounded-lg border border-[#DCE3EA] bg-white p-4">
+              <section className="rounded-2xl border border-primary/20 bg-surface p-4 shadow-sm">
                 <div className="mb-3 flex items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold tracking-wide text-[#5A6876] uppercase">
+                  <h3 className="text-[11px] font-semibold tracking-widest text-muted uppercase">
                     Карточка пациента и заявки
                   </h3>
                   {canEdit && !editingDetails && (
                     <button
                       type="button"
                       onClick={() => setEditingDetails(true)}
-                      className="text-xs font-medium text-[#1769C2] hover:underline cursor-pointer"
+                      className="text-xs font-medium text-primary hover:underline cursor-pointer"
                     >
                       Редактировать
                     </button>
@@ -1148,17 +1147,17 @@ export function LeadDrawer({
 
                 <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
                   <div>
-                    <dt className="text-[11px] text-[#5A6876]">Пациент</dt>
-                    <dd className="mt-0.5 font-semibold text-[#1B2733]">
+                    <dt className="text-[11px] text-muted">Пациент</dt>
+                    <dd className="mt-0.5 font-semibold text-ink">
                       {displayOrDash(effectiveContact?.display_name)}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] text-[#5A6876]">
+                    <dt className="text-[11px] text-muted">
                       Телефон / Контакт
                     </dt>
-                    <dd className="mt-0.5 flex items-center gap-1.5 font-medium text-[#1B2733]">
-                      <Phone className="h-3.5 w-3.5 text-[#5A6876]" />
+                    <dd className="mt-0.5 flex items-center gap-1.5 font-medium text-ink">
+                      <Phone className="h-3.5 w-3.5 text-muted" />
                       <span>
                         {displayOrDash(
                           effectiveContact?.phone ||
@@ -1168,30 +1167,30 @@ export function LeadDrawer({
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] text-[#5A6876]">Филиал</dt>
-                    <dd className="mt-0.5 flex items-center gap-1.5 text-[#33414E]">
-                      <Building2 className="h-3.5 w-3.5 text-[#5A6876]" />
+                    <dt className="text-[11px] text-muted">Филиал</dt>
+                    <dd className="mt-0.5 flex items-center gap-1.5 text-body">
+                      <Building2 className="h-3.5 w-3.5 text-muted" />
                       <span>{displayOrDash(effectiveContact?.last_filial)}</span>
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] text-[#5A6876]">
+                    <dt className="text-[11px] text-muted">
                       Ответственный
                     </dt>
-                    <dd className="mt-0.5 flex items-center gap-1.5 text-[#33414E]">
-                      <User className="h-3.5 w-3.5 text-[#5A6876]" />
+                    <dd className="mt-0.5 flex items-center gap-1.5 text-body">
+                      <User className="h-3.5 w-3.5 text-muted" />
                       <span>{displayOrDash(lead.assignee_label)}</span>
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] text-[#5A6876]">Сумма</dt>
-                    <dd className="mt-0.5 font-semibold text-[#1B2733]">
+                    <dt className="text-[11px] text-muted">Сумма</dt>
+                    <dd className="mt-0.5 font-mono font-semibold text-ink tabular-nums">
                       {formatKZT(lead.amount_kzt, { zeroAsDash: true })}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] text-[#5A6876]">Создана</dt>
-                    <dd className="mt-0.5 flex items-center gap-1.5 text-xs text-[#5A6876]">
+                    <dt className="text-[11px] text-muted">Создана</dt>
+                    <dd className="mt-0.5 flex items-center gap-1.5 font-mono text-xs text-muted tabular-nums">
                       <Clock className="h-3.5 w-3.5" />
                       <span>{formatDateTime(lead.created_at)}</span>
                     </dd>
@@ -1202,12 +1201,12 @@ export function LeadDrawer({
                 {editingDetails ? (
                   <form
                     onSubmit={handleSaveDetails}
-                    className="mt-4 space-y-3 border-t border-[#E6EBF0] pt-3"
+                    className="mt-4 space-y-3 border-t border-divider pt-3"
                   >
                     <div className="space-y-1">
                       <label
                         htmlFor="edit-lead-need"
-                        className="block text-xs font-medium text-[#33414E]"
+                        className="block text-xs font-medium text-body"
                       >
                         Запрос пациента
                       </label>
@@ -1220,7 +1219,7 @@ export function LeadDrawer({
                     <div className="space-y-1">
                       <label
                         htmlFor="edit-lead-amount"
-                        className="block text-xs font-medium text-[#33414E]"
+                        className="block text-xs font-medium text-body"
                       >
                         Сумма, ₸
                       </label>
@@ -1256,11 +1255,11 @@ export function LeadDrawer({
                     </div>
                   </form>
                 ) : (
-                  <div className="mt-3.5 border-t border-[#E6EBF0] pt-3">
-                    <div className="text-[11px] text-[#5A6876]">
+                  <div className="mt-3.5 border-t border-divider pt-3">
+                    <div className="text-[11px] text-muted">
                       Запрос пациента
                     </div>
-                    <p className="mt-1 text-sm text-[#1B2733]">
+                    <p className="mt-1 text-sm text-ink">
                       {displayOrDash(lead.need)}
                     </p>
                   </div>
@@ -1268,9 +1267,9 @@ export function LeadDrawer({
 
                 {/* PII Masking & Reveal for topmd_support */}
                 {canRevealPII && (
-                  <div className="mt-4 border-t border-[#E6EBF0] pt-3">
+                  <div className="mt-4 border-t border-divider pt-3">
                     {revealedContact ? (
-                      <div className="rounded-md border border-[#B7E4C7] bg-[#E2F4EA] px-3 py-2 text-xs text-[#156B3B]">
+                      <div className="rounded-md border border-success-border bg-success-bg px-3 py-2 text-xs text-success-strong">
                         <div className="font-semibold">
                           PII раскрыто для этой сессии
                         </div>
@@ -1283,8 +1282,8 @@ export function LeadDrawer({
                     ) : effectiveContact?.pii_masked ? (
                       <div className="space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="flex items-center gap-1.5 text-xs text-[#5A6876]">
-                            <ShieldAlert className="h-3.5 w-3.5 text-[#C98A00]" />
+                          <span className="flex items-center gap-1.5 text-xs text-muted">
+                            <ShieldAlert className="h-3.5 w-3.5 text-warning" />
                             Персональные данные скрыты (PII Masking)
                           </span>
                           {!revealOpen && (
@@ -1303,16 +1302,16 @@ export function LeadDrawer({
                         {revealOpen && (
                           <form
                             onSubmit={handleRevealPII}
-                            className="space-y-2 rounded-md border border-[#DCE3EA] bg-[#F8FAFC] p-3"
+                            className="space-y-2 rounded-md border border-default bg-surface-subtle p-3"
                           >
                             {revealError && (
-                              <div className="text-xs text-[#B42323]">
+                              <div className="text-xs text-danger-strong">
                                 {revealError}
                               </div>
                             )}
                             <label
                               htmlFor="pii-reveal-reason"
-                              className="block text-xs font-medium text-[#33414E]"
+                              className="block text-xs font-medium text-body"
                             >
                               Причина раскрытия (пишется в audit_logs) *
                             </label>
@@ -1350,14 +1349,14 @@ export function LeadDrawer({
               </section>
 
               {/* AI Summary */}
-              <section className="rounded-lg border border-[#DCE3EA] bg-[#F8FAFC] p-4">
+              <section className="rounded-2xl border border-primary/20 bg-surface-subtle p-4">
                 <div className="mb-2 flex items-center gap-2">
-                  <Sparkles className="h-4 w-4 text-[#1769C2]" />
-                  <h3 className="text-xs font-semibold tracking-wide text-[#1B2733] uppercase">
+                  <Sparkles className="h-4 w-4 text-primary" />
+                  <h3 className="text-[11px] font-semibold tracking-widest text-ink uppercase">
                     Итог разговора (ИИ-сводка)
                   </h3>
                 </div>
-                <p className="text-sm leading-relaxed text-[#33414E]">
+                <p className="text-sm leading-relaxed text-body">
                   {displayOrDash(lead.ai_summary)}
                 </p>
               </section>
@@ -1365,22 +1364,22 @@ export function LeadDrawer({
               {/* Timeline (История) */}
               <section>
                 <div className="mb-3 flex items-center justify-between">
-                  <h3 className="text-xs font-semibold tracking-wide text-[#5A6876] uppercase">
+                  <h3 className="text-[11px] font-semibold tracking-widest text-muted uppercase">
                     История
                   </h3>
-                  <span className="text-xs text-[#5A6876]">
+                  <span className="font-mono text-xs text-muted tabular-nums">
                     {lead.timeline.length} событий
                   </span>
                 </div>
 
                 {lead.timeline.length === 0 ? (
-                  <div className="rounded-md border border-dashed border-[#DCE3EA] p-4 text-center text-xs text-[#5A6876]">
+                  <div className="rounded-xl border border-dashed border-default p-4 text-center text-xs text-muted">
                     Событий пока нет
                   </div>
                 ) : (
                   <ol
                     data-testid="lead-timeline"
-                    className="relative space-y-3 border-l-2 border-[#E6EBF0] pl-4"
+                    className="relative space-y-3 border-l-2 border-divider pl-4"
                   >
                     {lead.timeline.map((event) => {
                       const ActorIcon =
@@ -1399,24 +1398,24 @@ export function LeadDrawer({
                       return (
                         <li
                           key={event.id}
-                          className="relative rounded-md border border-[#E6EBF0] bg-white p-3"
+                          className="relative rounded-xl border border-primary/15 bg-surface p-3 shadow-2xs"
                         >
-                          <span className="absolute top-3.5 -left-[23px] flex h-3 w-3 items-center justify-center rounded-full border-2 border-white bg-[#1769C2]" />
+                          <span className="absolute top-3.5 -left-[23px] flex h-3 w-3 items-center justify-center rounded-full border-2 border-surface bg-primary" />
                           <div className="flex items-center justify-between gap-2">
-                            <span className="flex items-center gap-1.5 text-xs font-semibold text-[#1B2733]">
-                              <ActorIcon className="h-3.5 w-3.5 text-[#1769C2]" />
+                            <span className="flex items-center gap-1.5 text-xs font-semibold text-ink">
+                              <ActorIcon className="h-3.5 w-3.5 text-primary" />
                               {event.kind}
                             </span>
-                            <span className="shrink-0 text-[11px] text-[#5A6876]">
+                            <span className="shrink-0 font-mono text-[11px] text-muted tabular-nums">
                               {formatDateTime(event.created_at)}
                             </span>
                           </div>
                           {event.body && (
-                            <p className="mt-1 text-xs leading-relaxed text-[#33414E]">
+                            <p className="mt-1 text-xs leading-relaxed text-body">
                               {event.body}
                             </p>
                           )}
-                          <div className="mt-1.5 text-[10px] font-medium text-[#5A6876]">
+                          <div className="mt-1.5 text-[10px] font-medium text-muted">
                             {actorLabel}
                           </div>
                         </li>
@@ -1448,14 +1447,14 @@ export function LeadDrawer({
             {cancelError && (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-md border border-[#F8C6C6] bg-[#FDE8E8] px-3 py-2 text-xs text-[#B42323]"
+                className="flex items-start gap-2 rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-strong"
               >
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>{cancelError}</span>
               </div>
             )}
 
-            <p className="text-sm leading-relaxed text-[#33414E]">
+            <p className="text-sm leading-relaxed text-body">
               Запись <strong>{lead.external_ref}</strong> будет отменена в 1С
               через <code>topmd-middlelayer</code>, слот освободится, а заявка
               вернётся на этап «В работе».
@@ -1464,7 +1463,7 @@ export function LeadDrawer({
             <div className="space-y-1">
               <label
                 htmlFor="cancel-1c-reason"
-                className="block text-xs font-medium text-[#33414E]"
+                className="block text-xs font-medium text-body"
               >
                 Причина отмены (опционально)
               </label>
@@ -1518,7 +1517,7 @@ export function LeadDrawer({
             onSubmit={handleConfirmManualDone}
             className="space-y-4"
           >
-            <p className="text-sm leading-relaxed text-[#33414E]">
+            <p className="text-sm leading-relaxed text-body">
               Заявка перейдёт на этап «Записан» <strong>без создания приёма в 1С</strong>.
               Используйте это действие, только если пациент уже записан вручную в
               1С или по телефону.
@@ -1527,7 +1526,7 @@ export function LeadDrawer({
             <div className="space-y-1">
               <label
                 htmlFor="manual-done-note"
-                className="block text-xs font-medium text-[#33414E]"
+                className="block text-xs font-medium text-body"
               >
                 Комментарий (опционально)
               </label>
@@ -1560,7 +1559,7 @@ export function LeadDrawer({
                   setBookingError(null);
                   setBookingMode("book");
                 }}
-                className="border-[#1769C2]/40 text-[#1769C2] hover:bg-[#E3EEFB]"
+                className="border-primary/40 text-primary hover:bg-primary-soft"
               >
                 <Calendar className="h-3.5 w-3.5" />
                 Записать в 1С

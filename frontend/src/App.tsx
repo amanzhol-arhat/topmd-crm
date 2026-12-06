@@ -351,8 +351,8 @@ export function App() {
 
   if (authLoading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#EEF2F6] text-sm text-[#5A6876]">
-        <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#1769C2]" />
+      <div className="flex min-h-screen items-center justify-center bg-page text-sm text-muted">
+        <Loader2 className="mr-2 h-4 w-4 animate-spin text-primary" />
         Загружаем TopMD CRM...
       </div>
     );
@@ -431,15 +431,15 @@ export function App() {
               key={toast.id}
               role="status"
               data-testid="live-toast"
-              className="pointer-events-auto flex items-start gap-2.5 rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2.5 shadow-lg"
+              className="pointer-events-auto flex items-start gap-2.5 rounded-2xl border border-primary/20 bg-surface px-4 py-3 shadow-md"
             >
-              <Bell className="mt-0.5 h-4 w-4 shrink-0 text-[#1769C2]" />
+              <Bell className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
               <div className="min-w-0 flex-1">
-                <div className="truncate text-xs font-semibold text-[#1B2733]">
+                <div className="truncate text-xs font-semibold text-ink">
                   {toast.title}
                 </div>
                 {toast.body && (
-                  <div className="mt-0.5 line-clamp-2 text-xs text-[#5A6876]">
+                  <div className="mt-0.5 line-clamp-2 text-xs text-muted">
                     {toast.body}
                   </div>
                 )}
@@ -452,7 +452,7 @@ export function App() {
                     prev.filter((item) => item.id !== toast.id),
                   )
                 }
-                className="text-[#8B98A6] hover:text-[#1B2733]"
+                className="text-subtle hover:text-ink"
               >
                 <X className="h-3.5 w-3.5" />
               </button>

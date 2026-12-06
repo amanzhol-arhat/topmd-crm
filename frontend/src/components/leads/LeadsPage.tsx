@@ -232,7 +232,7 @@ export function LeadsPage({
           <CardHeader>
             <CardTitle>Раздел «Заявки» недоступен для роли Команда TopMD</CardTitle>
           </CardHeader>
-          <CardContent className="text-sm text-[#33414E]">
+          <CardContent className="text-sm text-body">
             По требованиям безопасности и изоляции персональных данных пациентов
             роль <code>topmd_team</code> работает с проектами внедрения,
             внутренними задачами (<code>scope = internal</code>) и сводной
@@ -253,23 +253,23 @@ export function LeadsPage({
       <div className="shrink-0 space-y-3 px-5 pt-4 pb-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <h1 className="text-lg font-semibold text-[#1B2733]">Заявки</h1>
+            <h1 className="text-lg font-semibold text-ink">Заявки</h1>
 
             {/* View Switcher */}
             <div
               role="group"
               aria-label="Переключатель вида заявок"
-              className="inline-flex rounded-md border border-[#DCE3EA] bg-white p-0.5"
+              className="inline-flex rounded-full border border-primary/20 bg-surface p-0.5 shadow-2xs"
             >
               <button
                 type="button"
                 onClick={() => setViewMode("kanban")}
                 aria-pressed={viewMode === "kanban"}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                  "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors cursor-pointer",
                   viewMode === "kanban"
-                    ? "bg-[#1769C2] text-white"
-                    : "text-[#5A6876] hover:text-[#1B2733]",
+                    ? "bg-primary text-white"
+                    : "text-muted hover:text-ink",
                 )}
               >
                 <Columns3 className="h-3.5 w-3.5" />
@@ -280,10 +280,10 @@ export function LeadsPage({
                 onClick={() => setViewMode("list")}
                 aria-pressed={viewMode === "list"}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                  "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors cursor-pointer",
                   viewMode === "list"
-                    ? "bg-[#1769C2] text-white"
-                    : "text-[#5A6876] hover:text-[#1B2733]",
+                    ? "bg-primary text-white"
+                    : "text-muted hover:text-ink",
                 )}
               >
                 <List className="h-3.5 w-3.5" />
@@ -298,7 +298,7 @@ export function LeadsPage({
                 aria-label="Клиника для просмотра"
                 value={supportOrgFilter}
                 onChange={(e) => setSupportOrgFilter(e.target.value)}
-                className="h-8 rounded-md border border-[#DCE3EA] bg-white px-2.5 text-xs text-[#1B2733] focus:border-[#1769C2] focus:outline-none"
+                className="h-8 rounded-full border border-primary/20 bg-surface px-3 text-xs text-ink focus:border-primary focus:outline-none"
               >
                 <option value="">Все доступные клиники</option>
                 <option value="rakhat">Клиника «Рахат»</option>
@@ -356,9 +356,9 @@ export function LeadsPage({
                   className={cn(
                     "rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer",
                     active && !ch
-                      ? "border-[#1769C2] bg-[#1769C2] text-white"
+                      ? "border-primary bg-primary text-white"
                       : !active
-                        ? "border-[#DCE3EA] bg-white text-[#33414E] hover:bg-[#F8FAFC]"
+                        ? "border-default bg-surface text-body hover:bg-surface-subtle"
                         : "",
                   )}
                 >
@@ -370,20 +370,20 @@ export function LeadsPage({
 
           <div
             data-testid="leads-summary"
-            className="flex flex-wrap items-center gap-3 text-xs text-[#5A6876]"
+            className="flex flex-wrap items-center gap-3 text-xs text-muted"
           >
             <span>
               Заявок:{" "}
-              <strong className="font-semibold text-[#1B2733]">
+              <strong className="font-mono font-semibold text-ink tabular-nums">
                 {totalCount}
               </strong>
             </span>
-            <span className="text-[#DCE3EA]">|</span>
+            <span className="text-default">|</span>
             <span>
-              В работе ({inWorkCount}):{" "}
+              В работе (<span className="font-mono tabular-nums">{inWorkCount}</span>):{" "}
               <strong
                 data-testid="leads-in-work-amount"
-                className="font-semibold text-[#1B2733]"
+                className="font-mono font-semibold text-ink tabular-nums"
               >
                 {formatKZT(inWorkAmount)}
               </strong>
@@ -392,8 +392,8 @@ export function LeadsPage({
         </div>
 
         {isSupport && (
-          <div className="flex items-center gap-2 rounded-md border border-[#DCE3EA] bg-white px-3 py-1.5 text-xs text-[#33414E]">
-            <Shield className="h-3.5 w-3.5 text-[#1769C2]" />
+          <div className="flex items-center gap-2 rounded-xl border border-primary/20 bg-surface px-3.5 py-2 text-xs text-body shadow-2xs">
+            <Shield className="h-3.5 w-3.5 text-primary" />
             <span>
               Режим поддержки TopMD: только чтение, персональные данные
               маскируются. Раскрытие номера доступно внутри карточки с указанием
@@ -403,12 +403,12 @@ export function LeadsPage({
         )}
 
         {banner && (
-          <div className="flex items-center justify-between rounded-md border border-[#B7E4C7] bg-[#E2F4EA] px-3 py-2 text-xs font-medium text-[#156B3B]">
+          <div className="flex items-center justify-between rounded-xl border border-success-border bg-success-bg px-3.5 py-2 text-xs font-medium text-success-strong">
             <span>{banner}</span>
             <button
               type="button"
               onClick={() => setBanner(null)}
-              className="ml-3 text-[#156B3B]/80 hover:text-[#156B3B] cursor-pointer"
+              className="ml-3 text-success-strong/80 hover:text-success-strong cursor-pointer"
             >
               Скрыть
             </button>
@@ -418,7 +418,7 @@ export function LeadsPage({
         {error && (
           <div
             role="alert"
-            className="flex items-center gap-2 rounded-md border border-[#F8C6C6] bg-[#FDE8E8] px-3 py-2 text-xs text-[#B42323]"
+            className="flex items-center gap-2 rounded-xl border border-danger-border bg-danger-bg px-3.5 py-2 text-xs text-danger-strong"
           >
             <AlertCircle className="h-4 w-4 shrink-0" />
             <span>{error}</span>
@@ -428,7 +428,7 @@ export function LeadsPage({
 
       {/* Main Content */}
       {loading && leads.length === 0 ? (
-        <div className="flex flex-1 items-center justify-center text-sm text-[#5A6876]">
+        <div className="flex flex-1 items-center justify-center text-sm text-muted">
           Загружаем заявки...
         </div>
       ) : viewMode === "kanban" ? (

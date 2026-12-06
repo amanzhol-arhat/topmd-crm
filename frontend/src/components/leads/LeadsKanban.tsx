@@ -111,10 +111,10 @@ export function LeadsKanban({
             }}
             onDrop={(e) => handleDrop(e, stage.id)}
             className={cn(
-              "flex min-h-0 w-[272px] shrink-0 flex-col overflow-hidden rounded-lg border bg-[#F6F8FB] transition-colors",
+              "flex min-h-0 w-[272px] shrink-0 flex-col overflow-hidden rounded-2xl border bg-surface-column shadow-2xs transition-colors",
               isOver
-                ? "border-[#1769C2] ring-2 ring-[#1769C2]/25"
-                : "border-[#DCE3EA]",
+                ? "border-primary ring-2 ring-primary/25"
+                : "border-primary/15",
             )}
           >
             {/* Top colored accent bar */}
@@ -124,27 +124,27 @@ export function LeadsKanban({
             />
 
             {/* Column Header */}
-            <div className="shrink-0 border-b border-[#E6EBF0] bg-white px-3 py-2.5">
+            <div className="shrink-0 border-b border-divider bg-surface px-3.5 py-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <span
                     className="h-2 w-2 shrink-0 rounded-full"
                     style={{ backgroundColor: stage.color }}
                   />
-                  <h2 className="truncate text-[13px] font-semibold text-[#1B2733]">
+                  <h2 className="truncate text-[13px] font-semibold text-ink">
                     {stage.label}
                   </h2>
                 </div>
                 <span
                   data-testid={`kanban-count-${stage.id}`}
-                  className="rounded-full bg-[#EEF2F6] px-2 py-0.5 text-[11px] font-semibold text-[#33414E]"
+                  className="rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-[11px] font-semibold text-body tabular-nums"
                 >
                   {count}
                 </span>
               </div>
               <div
                 data-testid={`kanban-sum-${stage.id}`}
-                className="mt-1 text-xs font-medium text-[#5A6876]"
+                className="mt-1 font-mono text-xs font-medium text-muted tabular-nums"
               >
                 {formatKZT(sumKzt)}
               </div>
@@ -156,7 +156,7 @@ export function LeadsKanban({
               className="flex-1 space-y-2.5 overflow-y-auto p-2.5"
             >
               {columnLeads.length === 0 ? (
-                <div className="rounded-md border border-dashed border-[#DCE3EA] bg-white/60 px-3 py-6 text-center text-xs text-[#5A6876]">
+                <div className="rounded-xl border border-dashed border-default bg-surface/70 px-3 py-6 text-center text-xs text-muted">
                   Нет заявок
                 </div>
               ) : (
@@ -185,27 +185,27 @@ export function LeadsKanban({
                         }
                       }}
                       className={cn(
-                        "group rounded-lg border bg-white p-3 text-left shadow-[0_1px_2px_rgba(14,42,62,0.04)] transition-all cursor-pointer",
+                        "group rounded-xl border bg-surface p-3.5 text-left shadow-card transition-all cursor-pointer",
                         isSelected
-                          ? "border-[#1769C2] ring-2 ring-[#1769C2]/20"
-                          : "border-[#DCE3EA] hover:border-[#1769C2]/60 hover:shadow-sm",
+                          ? "border-primary ring-2 ring-primary/20"
+                          : "border-primary/15 hover:border-primary/45 hover:shadow-sm",
                         isMoving && "opacity-60",
                       )}
                     >
                       {/* Top row: Code + Channel */}
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="text-xs font-bold text-[#1B2733]">
+                          <span className="font-mono text-xs font-semibold text-ink tabular-nums">
                             {lead.code}
                           </span>
                           {lead.lead_type && (
-                            <span className="truncate text-[11px] text-[#5A6876]">
+                            <span className="truncate text-[11px] text-muted">
                               · {lead.lead_type}
                             </span>
                           )}
                         </div>
                         <span
-                          className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                          className="shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
                           style={{ backgroundColor: ch.bg, color: ch.fg }}
                         >
                           {ch.label}
@@ -213,22 +213,22 @@ export function LeadsKanban({
                       </div>
 
                       {/* Patient */}
-                      <div className="mt-2 font-medium text-[#1B2733] leading-snug">
+                      <div className="mt-2 font-medium text-ink leading-snug">
                         {displayOrDash(lead.contact.display_name)}
                       </div>
-                      <div className="mt-0.5 flex items-center gap-1.5 text-xs text-[#5A6876]">
+                      <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted">
                         <Phone className="h-3 w-3 shrink-0 opacity-75" />
                         <span className="truncate">{contactHandle}</span>
                       </div>
 
                       {/* Need */}
-                      <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-[#33414E]">
+                      <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-body">
                         {displayOrDash(lead.need)}
                       </p>
 
                       {/* Footer */}
-                      <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[#E6EBF0] pt-2">
-                        <span className="flex items-center gap-1 truncate text-[11px] text-[#5A6876]">
+                      <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-divider pt-2">
+                        <span className="flex items-center gap-1 truncate text-[11px] text-muted">
                           <User className="h-3 w-3 shrink-0" />
                           <span className="truncate">
                             {displayOrDash(lead.assignee_label)}
@@ -239,13 +239,13 @@ export function LeadsKanban({
                           {lead.external_ref && (
                             <span
                               title={`Запись в 1С: ${lead.external_ref}`}
-                              className="inline-flex items-center gap-0.5 rounded bg-[#E2F4EA] px-1.5 py-0.5 text-[10px] font-semibold text-[#156B3B]"
+                              className="inline-flex items-center gap-0.5 rounded-full bg-success-bg px-2 py-0.5 font-mono text-[10px] font-semibold text-success-strong"
                             >
                               <CalendarCheck2 className="h-2.5 w-2.5" />
                               1С
                             </span>
                           )}
-                          <span className="text-xs font-semibold text-[#1B2733]">
+                          <span className="font-mono text-xs font-semibold text-ink tabular-nums">
                             {formatKZT(lead.amount_kzt, { zeroAsDash: true })}
                           </span>
                         </div>

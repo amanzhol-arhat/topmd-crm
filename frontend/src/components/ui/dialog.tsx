@@ -34,7 +34,7 @@ export function Dialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0E2A3E]/45 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-sidebar/45 p-4 backdrop-blur-[1px]"
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -44,22 +44,22 @@ export function Dialog({
     >
       <div
         className={cn(
-          "w-full max-w-lg rounded-lg border border-[#DCE3EA] bg-white shadow-xl",
+          "w-full max-w-lg rounded-2xl border border-primary/20 bg-surface shadow-xl",
           className,
         )}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-[#E6EBF0] px-5 py-4">
+        <div className="flex items-start justify-between gap-3 border-b border-divider px-5 py-4">
           <div>
-            <h2 className="text-base font-semibold text-[#1B2733]">{title}</h2>
+            <h2 className="text-base font-semibold text-ink">{title}</h2>
             {subtitle && (
-              <p className="mt-0.5 text-xs text-[#5A6876]">{subtitle}</p>
+              <p className="mt-0.5 text-xs text-muted">{subtitle}</p>
             )}
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Закрыть"
-            className="rounded-md p-1 text-[#5A6876] transition-colors hover:bg-[#EEF2F6] hover:text-[#1B2733] cursor-pointer"
+            className="rounded-full p-1.5 text-muted transition-colors hover:bg-surface-subtle hover:text-ink cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>

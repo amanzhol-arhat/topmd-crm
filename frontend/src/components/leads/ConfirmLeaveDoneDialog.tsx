@@ -52,7 +52,7 @@ export function ConfirmLeaveDoneDialog({
         {error && (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-md border border-[#F8C6C6] bg-[#FDE8E8] px-3 py-2 text-xs text-[#B42323]"
+            className="flex items-start gap-2 rounded-xl border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-strong"
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{error}</span>
@@ -61,10 +61,10 @@ export function ConfirmLeaveDoneDialog({
 
         {has1CBooking ? (
           <>
-            <div className="flex items-start gap-2.5 rounded-md border border-[#F5D0A9] bg-[#FFF8EC] p-3 text-xs leading-relaxed text-[#6B4E00]">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#C98A00]" />
+            <div className="flex items-start gap-2.5 rounded-xl border border-warning-border bg-warning-subtle p-3 text-xs leading-relaxed text-warning-ink">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
               <div>
-                <p className="font-semibold text-[#1B2733]">
+                <p className="font-semibold text-ink">
                   У заявки есть активная запись в 1С ({externalRef})
                 </p>
                 <p className="mt-1">
@@ -78,7 +78,7 @@ export function ConfirmLeaveDoneDialog({
             <div className="space-y-1">
               <label
                 htmlFor="leave-done-cancel-reason"
-                className="block text-xs font-medium text-[#33414E]"
+                className="block text-xs font-medium text-body"
               >
                 Причина отмены записи в 1С (опционально)
               </label>
@@ -124,7 +124,7 @@ export function ConfirmLeaveDoneDialog({
           </>
         ) : (
           <>
-            <p className="text-sm leading-relaxed text-[#33414E]">
+            <p className="text-sm leading-relaxed text-body">
               Вы возвращаете заявку <strong>{leadCode}</strong> с этапа
               «Записан» на этап <strong>«{stageLabel}»</strong>. Подтвердите
               смену этапа.

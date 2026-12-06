@@ -30,7 +30,7 @@ interface ProjectModalProps {
 }
 
 const SELECT_CLASS =
-  "h-9 w-full rounded-md border border-[#DCE3EA] bg-white px-3 text-sm text-[#1B2733] focus:border-[#1769C2] focus:outline-none focus:ring-2 focus:ring-[#1769C2]/20 disabled:cursor-not-allowed disabled:bg-[#EEF2F6] disabled:opacity-70";
+  "h-9 w-full rounded-xl border border-default bg-surface px-3 text-sm text-ink focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-70";
 
 export function ProjectModal({
   open,
@@ -145,7 +145,7 @@ export function ProjectModal({
         {error && (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-md border border-[#F8C6C6] bg-[#FDE8E8] px-3 py-2 text-xs text-[#B42323]"
+            className="flex items-start gap-2 rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-strong"
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{error}</span>
@@ -156,7 +156,7 @@ export function ProjectModal({
           <div className="space-y-1">
             <label
               htmlFor="project-org"
-              className="block text-xs font-medium text-[#33414E]"
+              className="block text-xs font-medium text-body"
             >
               Организация *
             </label>
@@ -178,7 +178,7 @@ export function ProjectModal({
         <div className="space-y-1">
           <label
             htmlFor="project-name"
-            className="block text-xs font-medium text-[#33414E]"
+            className="block text-xs font-medium text-body"
           >
             Название проекта *
           </label>
@@ -195,7 +195,7 @@ export function ProjectModal({
           <div className="space-y-1">
             <label
               htmlFor="project-channel"
-              className="block text-xs font-medium text-[#33414E]"
+              className="block text-xs font-medium text-body"
             >
               Канал *
             </label>
@@ -216,7 +216,7 @@ export function ProjectModal({
           <div className="space-y-1">
             <label
               htmlFor="project-state"
-              className="block text-xs font-medium text-[#33414E]"
+              className="block text-xs font-medium text-body"
             >
               Статус
             </label>
@@ -238,7 +238,7 @@ export function ProjectModal({
         <div className="space-y-1">
           <label
             htmlFor="project-tags"
-            className="block text-xs font-medium text-[#33414E]"
+            className="block text-xs font-medium text-body"
           >
             Теги
           </label>
@@ -255,7 +255,7 @@ export function ProjectModal({
         <div className="space-y-1">
           <label
             htmlFor="project-current-status"
-            className="block text-xs font-medium text-[#33414E]"
+            className="block text-xs font-medium text-body"
           >
             Сейчас
           </label>
@@ -272,7 +272,7 @@ export function ProjectModal({
         <div className="space-y-1">
           <label
             htmlFor="project-next-step"
-            className="block text-xs font-medium text-[#33414E]"
+            className="block text-xs font-medium text-body"
           >
             Следующий шаг
           </label>
@@ -286,7 +286,7 @@ export function ProjectModal({
           />
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-[#E6EBF0] pt-3">
+        <div className="flex items-center justify-end gap-2 border-t border-divider pt-3">
           <Button type="button" variant="outline" onClick={onClose}>
             Отмена
           </Button>

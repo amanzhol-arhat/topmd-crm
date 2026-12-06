@@ -2,6 +2,19 @@
 
 > После завершения каждого тикета дописывайте короткую запись сверху: дата, тикет, что сделано и какие файлы затронуты (см. `AGENTS.md`).
 
+## 2026-12-06 — CRM-24 (TOP-28): Редизайн под лендинг topmdhealth.com — семантические дизайн-токены и новая палитра
+- **Токенизация (`frontend/src/index.css`, `frontend/src/types/crm.ts`, все 20 компонентов в `frontend/src/`):**
+  - Все вбитые hex-цвета (`576+` вхождений в `.tsx` и константы в `types/crm.ts`) вынесены в единый блок Tailwind v4 `@theme` в `frontend/src/index.css` (`primary`, `sidebar`, `page`, `surface`, `surface-subtle`, `default`, `divider`, `ink`, `body`, `muted`, `success`/`warning`/`danger`, этапы канбана `stage-*`, каналы `ch-*`, статусы проектов `proj-*` и диалогов `dlg-*`). В `.tsx`/`.ts` осталось `0` вбитых hex-цветов; перекраска всей CRM теперь делается правкой одного файла `frontend/src/index.css`.
+- **Палитра, шрифты и стиль лендинга `topmdhealth.com` (`frontend/src/index.css`, `frontend/src/main.tsx`, `frontend/package.json`):**
+  - Применена медицинская тёмно-зелёная палитра: основной `#2d5740`, тёмный акцент и сайдбар `#1f3e34`, фон страницы `#f6f8f7`, светлые секции `#eaf1ed`, тёплые границы `#d8d2c4`, акценты `#4eb878` / `#7ec8a0` / `#d9a441`, кирпичный `#8f3b2e` для ошибок и просрочки; цвета этапов канбана и каналов приглушены под зелёную гамму с контрастом не ниже WCAG AA (`>= 4.95:1`).
+  - Подключены локальные шрифты `@fontsource/roboto` (текст, веса 400/500/600/700) и `@fontsource/geist-mono` (суммы, коды заявок `L-1041`, счётчики и таймеры с `tabular-nums`) без внешних CDN.
+  - Обновлена пластика UI-компонентов (`ui/{button,card,dialog,input}.tsx`, `AppShell.tsx`, `LoginPage.tsx`, `Leads*`, `DialogsPage.tsx`, `Tasks*`, `Projects*`, `AnalyticsPage.tsx`, `PlaceholderSection.tsx`): карточки `rounded-2xl`/`rounded-xl` с `border-primary/20` и `shadow-sm`, кнопки/бейджи/переключатели/фильтры `rounded-full`, мелкие подписи капсом `uppercase tracking-widest`.
+  - Из официального логотипа `topmdhealth.com` извлечена и векторизована эмблема (`frontend/src/components/ui/TopmdLogo.tsx` на `currentColor`, `frontend/public/favicon.svg`, `frontend/index.html`) и подключена в сайдбар (`AppShell.tsx`) и на экран входа (`LoginPage.tsx`).
+- **Скиллы, тесты и проверка:**
+  - Обновлены `.agents/skills/ui-topmd-screen/SKILL.md` и `.agents/skills/ui-topmd-screen/references/design-tokens.md`.
+  - Обновлён тест `frontend/src/components/tasks/TasksPage.test.tsx` (проверка токена `text-danger-strong`) и комментарий в `frontend/src/App.test.tsx`. Схема БД и API-контракты не менялись.
+  - `make check` + `cd frontend && npm run build` — `0` ошибок.
+
 ## 2026-12-06 — CRM-16 (TOP-20): Отмена и перенос записи в 1С, защита от повторной записи
 - **Сброс бейджей сайдбара и колокольчика при просмотре доски (`frontend/src/lib/notificationReadState.ts`, `App.tsx`, `AppShell.tsx`, `LeadsPage.tsx`, `LeadsKanban.tsx`, `LeadsTable.tsx`, `DialogsPage.tsx`, `TasksPage.tsx`, `backend/internal/http/router.go`):**
   - Состояние прочитанных уведомлений вынесено в хук `useNotificationReadState` с отложенной фиксацией (`pendingAckRef`) на случай клика до завершения загрузки счётчиков (`badgesLoaded`).

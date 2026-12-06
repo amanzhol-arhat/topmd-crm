@@ -32,8 +32,8 @@ const STATUS_FILTERS: { id: StatusFilter; label: string }[] = [
 
 function chipClass(active: boolean) {
   return active
-    ? "rounded-full border border-[#1769C2] bg-[#E3EEFB] px-3 py-1 text-xs font-semibold text-[#16539A] cursor-pointer"
-    : "rounded-full border border-[#DCE3EA] bg-white px-3 py-1 text-xs text-[#5A6876] hover:bg-[#EEF2F6] cursor-pointer";
+    ? "rounded-full border border-primary bg-primary-soft px-3.5 py-1 text-xs font-semibold text-primary-strong cursor-pointer"
+    : "rounded-full border border-primary/20 bg-surface px-3.5 py-1 text-xs text-muted hover:bg-surface-subtle cursor-pointer";
 }
 
 export function TasksPage({
@@ -174,11 +174,11 @@ export function TasksPage({
   if (!canAccess) {
     return (
       <div className="flex flex-1 items-center justify-center p-6">
-        <div className="flex max-w-md items-start gap-3 rounded-lg border border-[#DCE3EA] bg-white p-5 text-sm text-[#33414E]">
-          <Lock className="mt-0.5 h-5 w-5 shrink-0 text-[#5A6876]" />
+        <div className="flex max-w-md items-start gap-3 rounded-2xl border border-primary/20 bg-surface p-5 text-sm text-body shadow-sm">
+          <Lock className="mt-0.5 h-5 w-5 shrink-0 text-muted" />
           <div>
-            <div className="font-semibold text-[#1B2733]">Раздел недоступен</div>
-            <p className="mt-1 text-[#5A6876]">
+            <div className="font-semibold text-ink">Раздел недоступен</div>
+            <p className="mt-1 text-muted">
               Задачи клиник и внутренние задачи TopMD не показываются роли «Поддержка TopMD».
             </p>
           </div>
@@ -192,14 +192,17 @@ export function TasksPage({
       <div className="mx-auto flex max-w-5xl flex-col gap-4">
         <div className="flex flex-wrap items-center gap-3">
           <div>
-            <h1 className="text-lg font-semibold text-[#1B2733]">Задачи</h1>
-            <p className="text-xs text-[#5A6876]">
-              Открыто: <b className="text-[#1B2733]">{openCount}</b>
+            <h1 className="text-lg font-semibold text-ink">Задачи</h1>
+            <p className="text-xs text-muted">
+              Открыто: <b className="font-mono text-ink tabular-nums">{openCount}</b>
               {" · "}
               просрочено:{" "}
               <b
                 data-testid="tasks-overdue-count"
-                className={overdueCount > 0 ? "text-[#B42323]" : "text-[#1B2733]"}
+                className={cn(
+                  "font-mono tabular-nums",
+                  overdueCount > 0 ? "text-danger-strong" : "text-ink",
+                )}
               >
                 {overdueCount}
               </b>
@@ -230,25 +233,25 @@ export function TasksPage({
         {error && (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-md border border-[#F8C6C6] bg-[#FDE8E8] px-3 py-2 text-xs text-[#B42323]"
+            className="flex items-start gap-2 rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-strong"
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{error}</span>
           </div>
         )}
 
-        <div className="rounded-[10px] border border-[#DCE3EA] bg-white">
+        <div className="rounded-2xl border border-primary/20 bg-surface shadow-sm">
           {loading ? (
-            <div className="flex items-center justify-center gap-2 p-8 text-sm text-[#5A6876]">
-              <Loader2 className="h-4 w-4 animate-spin text-[#1769C2]" />
+            <div className="flex items-center justify-center gap-2 p-8 text-sm text-muted">
+              <Loader2 className="h-4 w-4 animate-spin text-primary" />
               Загружаем задачи...
             </div>
           ) : visibleTasks.length === 0 ? (
-            <div className="p-8 text-center text-sm text-[#5A6876]">
+            <div className="p-8 text-center text-sm text-muted">
               {statusFilter === "open" ? "Открытых задач нет 🎉" : "Задач не найдено"}
             </div>
           ) : (
-            <ul aria-label="Список задач" className="divide-y divide-[#E6EBF0]">
+            <ul aria-label="Список задач" className="divide-y divide-divider">
               {visibleTasks.map((task) => {
                 const overdue = isTaskOverdue(task, nowMs);
                 const pending = pendingIds.has(task.id);
@@ -271,8 +274,8 @@ export function TasksPage({
                       className={cn(
                         "mt-px flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors cursor-pointer disabled:cursor-wait",
                         task.is_done
-                          ? "border-[#23955B] bg-[#23955B] text-white"
-                          : "border-[#B8C4CF] bg-white hover:border-[#1769C2]",
+                          ? "border-success bg-success text-white"
+                          : "border-control bg-surface hover:border-primary",
                       )}
                     >
                       {task.is_done && <Check className="h-3.5 w-3.5" />}
@@ -282,7 +285,7 @@ export function TasksPage({
                       <div
                         className={cn(
                           "text-sm",
-                          task.is_done ? "text-[#6B7884] line-through" : "text-[#1B2733]",
+                          task.is_done ? "text-stage-nocall line-through" : "text-ink",
                         )}
                       >
                         {task.title}
@@ -292,10 +295,10 @@ export function TasksPage({
                           {isTeam && (
                             <span
                               className={cn(
-                                "rounded-md px-2 py-0.5 text-[11px] font-semibold",
+                                "rounded-full px-2.5 py-0.5 text-[11px] font-semibold",
                                 task.scope === "internal"
-                                  ? "bg-[#F3ECFC] text-[#5B3A99]"
-                                  : "bg-[#E2F4EA] text-[#156B3B]",
+                                  ? "bg-internal-bg text-internal-fg"
+                                  : "bg-success-bg text-success-strong",
                               )}
                             >
                               {task.scope === "internal"
@@ -304,12 +307,12 @@ export function TasksPage({
                             </span>
                           )}
                           {task.project_name && (
-                            <span className="rounded-md bg-[#F0F3F7] px-2 py-0.5 text-xs text-[#33414E]">
+                            <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-xs text-body">
                               {task.project_name}
                             </span>
                           )}
                           {task.lead_code && (
-                            <span className="rounded-md bg-[#EBF3FE] px-2 py-0.5 text-xs font-medium text-[#16539A]">
+                            <span className="rounded-full bg-primary-subtle px-2.5 py-0.5 font-mono text-xs font-medium text-primary-strong tabular-nums">
                               {task.lead_code}
                             </span>
                           )}
@@ -318,7 +321,7 @@ export function TasksPage({
                     </div>
 
                     <span
-                      className="hidden w-44 shrink-0 truncate pt-0.5 text-xs text-[#5A6876] md:block"
+                      className="hidden w-44 shrink-0 truncate pt-0.5 text-xs text-muted md:block"
                       title={task.assignee_label}
                     >
                       {task.assignee_label || "—"}
@@ -327,8 +330,8 @@ export function TasksPage({
                     <span
                       data-testid="task-due"
                       className={cn(
-                        "w-28 shrink-0 pt-0.5 text-right text-xs font-semibold",
-                        overdue ? "text-[#B42323]" : "text-[#5A6876]",
+                        "w-28 shrink-0 pt-0.5 text-right font-mono text-xs font-semibold tabular-nums",
+                        overdue ? "text-danger-strong" : "text-muted",
                       )}
                     >
                       {overdue && <span className="sr-only">Просрочено: </span>}
@@ -342,7 +345,7 @@ export function TasksPage({
                         onClick={() => openDeleteDialog(task)}
                         aria-label={`Удалить задачу «${task.title}»`}
                         title="Удалить задачу"
-                        className="shrink-0 rounded-md p-1 text-[#8B98A6] transition-colors hover:bg-[#FDE8E8] hover:text-[#B42323] cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+                        className="shrink-0 rounded-full p-1.5 text-subtle transition-colors hover:bg-danger-bg hover:text-danger-strong cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>
@@ -374,17 +377,17 @@ export function TasksPage({
             {deleteError && (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-md border border-[#F8C6C6] bg-[#FDE8E8] px-3 py-2 text-xs text-[#B42323]"
+                className="flex items-start gap-2 rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-strong"
               >
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>{deleteError}</span>
               </div>
             )}
-            <p className="text-sm text-[#33414E]">
-              Задача <b className="text-[#1B2733]">«{deletingTask?.title}»</b> будет
+            <p className="text-sm text-body">
+              Задача <b className="text-ink">«{deletingTask?.title}»</b> будет
               удалена навсегда.
             </p>
-            <div className="flex items-center justify-end gap-2 border-t border-[#E6EBF0] pt-3">
+            <div className="flex items-center justify-end gap-2 border-t border-divider pt-3">
               <Button
                 type="button"
                 variant="outline"

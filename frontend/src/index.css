@@ -1,42 +1,131 @@
 @import "tailwindcss";
 
-:root {
-  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+@theme {
+  /* Typography (local @fontsource packages, zero external CDN) */
+  --font-sans: "Roboto", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-  /* TopMD CRM Design Tokens (112.html) */
-  --sidebar-bg: #0e2a3e;
-  --sidebar-text: #c9d6e2;
-  --sidebar-active-bg: #1b4361;
-  --sidebar-active-text: #ffffff;
+  /* Core brand & primary accents (topmdhealth.com) */
+  --color-primary: #2d5740;
+  --color-primary-hover: #1f3e34;
+  --color-primary-strong: #1f3e34;
+  --color-primary-soft: #eaf1ed;
+  --color-primary-subtle: #eaf1ed;
+  --color-primary-tint: #f1f6f3;
+  --color-primary-border: #c5d9cd;
 
-  --page-bg: #eef2f6;
-  --surface: #ffffff;
-  --border: #dce3ea;
-  --divider: #e6ebf0;
+  /* Landing accent helpers */
+  --color-accent-green: #4eb878;
+  --color-accent-mint: #7ec8a0;
+  --color-accent-gold: #d9a441;
 
-  --primary: #1769c2;
-  --primary-hover: #0f4f96;
-  --text-primary: #1b2733;
-  --text-secondary: #5a6876;
-  --text-body: #33414e;
-  --danger: #d93636;
-  --danger-strong: #b42323;
+  /* Sidebar (dark evergreen) */
+  --color-sidebar: #1f3e34;
+  --color-sidebar-text: #d5e4dc;
+  --color-sidebar-active: #2d5740;
+  --color-sidebar-active-text: #ffffff;
 
-  /* Kanban stages */
-  --stage-new: #2f80ed;
-  --stage-work: #c98a00;
-  --stage-cb: #8e5bd9;
-  --stage-done: #23955b;
-  --stage-nocall: #6b7884;
-  --stage-ref: #c9483b;
+  /* Surfaces & warm neutral borders */
+  --color-page: #f6f8f7;
+  --color-surface: #ffffff;
+  --color-surface-subtle: #eaf1ed;
+  --color-surface-muted: #eaf1ed;
+  --color-surface-column: #eef3f0;
+  --color-default: #d8d2c4;
+  --color-line-strong: #c8c0af;
+  --color-control: #b9b09e;
+  --color-divider: #e5e1d7;
 
-  /* Channels */
-  --ch-voice-bg: #e3eefb;
-  --ch-voice-fg: #16539a;
-  --ch-wa-bg: #e2f4ea;
-  --ch-wa-fg: #156b3b;
-  --ch-ig-bg: #fbe8f2;
-  --ch-ig-fg: #9c2264;
+  /* Text hierarchy (WCAG AA+ on #ffffff, #f6f8f7, #eaf1ed) */
+  --color-ink: #17261f;
+  --color-body: #34473e;
+  --color-muted: #56695f;
+  --color-subtle: #61736a;
+
+  /* Semantic statuses: success */
+  --color-success: #2d5740;
+  --color-success-hover: #1f3e34;
+  --color-success-strong: #1f5339;
+  --color-success-bg: #e3f2e9;
+  --color-success-subtle: #eaf1ed;
+  --color-success-border: #b7d6c3;
+  --color-success-border-soft: #b7d6c3;
+
+  /* Semantic statuses: warning / gold */
+  --color-warning: #8c6114;
+  --color-warning-strong: #765010;
+  --color-warning-ink: #765010;
+  --color-warning-bg: #fbf2db;
+  --color-warning-subtle: #fdf7e7;
+  --color-warning-tint: #fdf7e7;
+  --color-warning-border: #e6ce96;
+  --color-warning-border-soft: #e6ce96;
+
+  /* Semantic statuses: danger / brick red (#8f3b2e) */
+  --color-danger: #8f3b2e;
+  --color-danger-strong: #732d22;
+  --color-danger-bg: #f9ebe8;
+  --color-danger-subtle: #f9ebe8;
+  --color-danger-tint: #fbf0ee;
+  --color-danger-hover: #f3dcd7;
+  --color-danger-border: #e2bdb6;
+  --color-danger-border-strong: #dbb0a8;
+
+  /* Internal scope badge */
+  --color-internal-bg: #f1edf7;
+  --color-internal-fg: #594478;
+
+  /* Kanban stages (muted for green palette, WCAG AA >= 4.5:1) */
+  --color-stage-new: #2c6b74;
+  --color-stage-new-soft: #e6f2f3;
+  --color-stage-work: #8c6114;
+  --color-stage-work-soft: #fbf3df;
+  --color-stage-cb: #665285;
+  --color-stage-cb-soft: #f1edf7;
+  --color-stage-done: #2d5740;
+  --color-stage-done-soft: #e6f2eb;
+  --color-stage-nocall: #586860;
+  --color-stage-nocall-soft: #ecf0ee;
+  --color-stage-ref: #8f3b2e;
+  --color-stage-ref-soft: #f9ebe8;
+
+  /* Channels (distinct & harmonious, WCAG AA >= 7:1) */
+  --color-ch-voice-bg: #e4f0f2;
+  --color-ch-voice-fg: #215560;
+  --color-ch-wa-bg: #e3f2e9;
+  --color-ch-wa-fg: #1f5339;
+  --color-ch-ig-bg: #f7e8ef;
+  --color-ch-ig-fg: #7e3352;
+
+  /* Project states */
+  --color-proj-prod-bg: #e3f2e9;
+  --color-proj-prod-fg: #1f5339;
+  --color-proj-test-bg: #fbf2db;
+  --color-proj-test-fg: #765010;
+  --color-proj-pilot-bg: #e4f0f2;
+  --color-proj-pilot-fg: #215560;
+  --color-proj-dev-bg: #eaf1ed;
+  --color-proj-dev-fg: #34473e;
+
+  /* Dialog states */
+  --color-dlg-need-bg: #f9ebe8;
+  --color-dlg-need-fg: #8f3b2e;
+  --color-dlg-need-border: #dbb0a8;
+  --color-dlg-night-bg: #fbf0ee;
+  --color-dlg-night-fg: #8f3b2e;
+  --color-dlg-night-border: #e2bdb6;
+  --color-dlg-bot-bg: #eaf1ed;
+  --color-dlg-bot-fg: #2d5740;
+  --color-dlg-bot-border: #c5d9cd;
+  --color-dlg-closed-bot-bg: #e3f2e9;
+  --color-dlg-closed-bot-fg: #1f5339;
+  --color-dlg-closed-bot-border: #b7d6c3;
+  --color-dlg-closed-bg: #ecf0ee;
+  --color-dlg-closed-fg: #56695f;
+  --color-dlg-closed-border: #d8d2c4;
+
+  /* Shadows */
+  --shadow-card: 0 1px 3px rgba(31, 62, 52, 0.06), 0 1px 2px rgba(31, 62, 52, 0.04);
 }
 
 * {
@@ -53,8 +142,8 @@ body {
   margin: 0;
   font-family: var(--font-sans);
   font-size: 14px;
-  line-height: 1.4;
-  background-color: var(--page-bg);
-  color: var(--text-primary);
+  line-height: 1.45;
+  background-color: var(--color-page);
+  color: var(--color-ink);
   -webkit-font-smoothing: antialiased;
 }

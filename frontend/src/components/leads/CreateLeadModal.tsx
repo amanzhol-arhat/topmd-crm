@@ -103,7 +103,7 @@ export function CreateLeadModal({
         {error && (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-md border border-[#F8C6C6] bg-[#FDE8E8] px-3 py-2 text-xs text-[#B42323]"
+            className="flex items-start gap-2 rounded-xl border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-strong"
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{error}</span>
@@ -113,7 +113,7 @@ export function CreateLeadModal({
         <div className="space-y-1">
           <label
             htmlFor="create-lead-name"
-            className="block text-xs font-medium text-[#33414E]"
+            className="block text-xs font-medium text-body"
           >
             ФИО пациента *
           </label>
@@ -129,7 +129,7 @@ export function CreateLeadModal({
           <div className="space-y-1">
             <label
               htmlFor="create-lead-phone"
-              className="block text-xs font-medium text-[#33414E]"
+              className="block text-xs font-medium text-body"
             >
               Телефон
             </label>
@@ -143,7 +143,7 @@ export function CreateLeadModal({
           <div className="space-y-1">
             <label
               htmlFor="create-lead-ig"
-              className="block text-xs font-medium text-[#33414E]"
+              className="block text-xs font-medium text-body"
             >
               Instagram
             </label>
@@ -157,7 +157,7 @@ export function CreateLeadModal({
         </div>
 
         <div className="space-y-1">
-          <span className="block text-xs font-medium text-[#33414E]">
+          <span className="block text-xs font-medium text-body">
             Канал обращения *
           </span>
           <div className="flex flex-wrap gap-2">
@@ -177,7 +177,7 @@ export function CreateLeadModal({
                   className={
                     active
                       ? "rounded-full border px-3 py-1 text-xs font-semibold cursor-pointer"
-                      : "rounded-full border border-[#DCE3EA] bg-white px-3 py-1 text-xs text-[#5A6876] hover:bg-[#EEF2F6] cursor-pointer"
+                      : "rounded-full border border-default bg-surface px-3 py-1 text-xs text-muted hover:bg-page cursor-pointer"
                   }
                 >
                   {cfg.label}
@@ -191,7 +191,7 @@ export function CreateLeadModal({
           <div className="space-y-1">
             <label
               htmlFor="create-lead-filial"
-              className="block text-xs font-medium text-[#33414E]"
+              className="block text-xs font-medium text-body"
             >
               Филиал
             </label>
@@ -205,7 +205,7 @@ export function CreateLeadModal({
           <div className="space-y-1">
             <label
               htmlFor="create-lead-amount"
-              className="block text-xs font-medium text-[#33414E]"
+              className="block text-xs font-medium text-body"
             >
               Сумма, ₸
             </label>
@@ -224,7 +224,7 @@ export function CreateLeadModal({
         <div className="space-y-1">
           <label
             htmlFor="create-lead-need"
-            className="block text-xs font-medium text-[#33414E]"
+            className="block text-xs font-medium text-body"
           >
             Запрос пациента *
           </label>
@@ -236,7 +236,7 @@ export function CreateLeadModal({
           />
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-[#E6EBF0] pt-3">
+        <div className="flex items-center justify-end gap-2 border-t border-divider pt-3">
           <Button type="button" variant="outline" onClick={handleClose}>
             Отмена
           </Button>

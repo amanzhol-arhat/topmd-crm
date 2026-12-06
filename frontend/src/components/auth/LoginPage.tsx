@@ -1,5 +1,6 @@
 import { AlertCircle, Lock, Mail, ShieldCheck } from "lucide-react";
 import { useState, type FormEvent } from "react";
+import { TopmdEmblem } from "@/components/ui/TopmdLogo";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -74,16 +75,21 @@ export function LoginPage({ isDemoSource, onSuccess }: LoginPageProps) {
   };
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-[#EEF2F6] p-4">
-      <div className="w-full max-w-md overflow-hidden rounded-xl border border-[#DCE3EA] bg-white shadow-sm">
-        <div className="bg-[#0E2A3E] px-6 py-5 text-white">
+    <div className="flex min-h-screen flex-col items-center justify-center bg-page p-4">
+      <div className="w-full max-w-md overflow-hidden rounded-2xl border border-primary/20 bg-surface shadow-sm">
+        <div className="bg-sidebar px-6 py-5 text-white">
           <div className="flex items-center justify-between">
-            <div>
-              <div className="text-lg font-semibold tracking-tight">
-                TopMD CRM
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-12 shrink-0 items-center justify-center rounded-xl bg-accent-green/20 px-1.5 text-white ring-1 ring-accent-mint/30">
+                <TopmdEmblem className="h-[18px] w-auto" />
               </div>
-              <div className="mt-0.5 text-xs text-[#C9D6E2]">
-                B2B CRM для клиник и команды TopMD Health
+              <div>
+                <div className="text-lg font-semibold tracking-tight">
+                  TopMD CRM
+                </div>
+                <div className="mt-0.5 text-xs text-sidebar-text">
+                  B2B CRM для клиник и команды TopMD Health
+                </div>
               </div>
             </div>
             {isDemoSource && <Badge variant="warning">Демо-данные</Badge>}
@@ -92,10 +98,10 @@ export function LoginPage({ isDemoSource, onSuccess }: LoginPageProps) {
 
         <form onSubmit={handleSubmit} className="space-y-4 p-6">
           <div>
-            <h1 className="text-base font-semibold text-[#1B2733]">
+            <h1 className="text-base font-semibold text-ink">
               Вход в систему
             </h1>
-            <p className="mt-1 text-xs text-[#5A6876]">
+            <p className="mt-1 text-xs text-muted">
               Используйте корпоративный аккаунт клиники или TopMD Health.
             </p>
           </div>
@@ -103,7 +109,7 @@ export function LoginPage({ isDemoSource, onSuccess }: LoginPageProps) {
           {error && (
             <div
               role="alert"
-              className="flex items-start gap-2 rounded-md border border-[#F8C6C6] bg-[#FDE8E8] px-3 py-2 text-xs text-[#B42323]"
+              className="flex items-start gap-2 rounded-xl border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-strong"
             >
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>{error}</span>
@@ -113,12 +119,12 @@ export function LoginPage({ isDemoSource, onSuccess }: LoginPageProps) {
           <div className="space-y-1.5">
             <label
               htmlFor="login-email"
-              className="block text-xs font-medium text-[#33414E]"
+              className="block text-xs font-medium text-body"
             >
               Email
             </label>
             <div className="relative">
-              <Mail className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-[#5A6876]" />
+              <Mail className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-muted" />
               <Input
                 id="login-email"
                 type="email"
@@ -134,12 +140,12 @@ export function LoginPage({ isDemoSource, onSuccess }: LoginPageProps) {
           <div className="space-y-1.5">
             <label
               htmlFor="login-password"
-              className="block text-xs font-medium text-[#33414E]"
+              className="block text-xs font-medium text-body"
             >
               Пароль
             </label>
             <div className="relative">
-              <Lock className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-[#5A6876]" />
+              <Lock className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-muted" />
               <Input
                 id="login-password"
                 type="password"
@@ -157,10 +163,10 @@ export function LoginPage({ isDemoSource, onSuccess }: LoginPageProps) {
           </Button>
 
           {isDemoSource && (
-            <div className="border-t border-[#E6EBF0] pt-4">
-              <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-[#5A6876]">
-                <ShieldCheck className="h-3.5 w-3.5 text-[#1769C2]" />
-                Быстрый вход (демо-пароль: <code className="text-[#1B2733]">TopMD2026!</code>)
+            <div className="border-t border-divider pt-4">
+              <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-muted">
+                <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+                Быстрый вход (демо-пароль: <code className="font-mono text-ink">TopMD2026!</code>)
               </div>
               <div className="grid grid-cols-1 gap-1.5">
                 {DEMO_ACCOUNTS.map((acc) => (
@@ -172,17 +178,17 @@ export function LoginPage({ isDemoSource, onSuccess }: LoginPageProps) {
                       setPassword("TopMD2026!");
                       setError(null);
                     }}
-                    className="flex items-center justify-between rounded-md border border-[#E6EBF0] bg-[#F8FAFC] px-2.5 py-1.5 text-left transition-colors hover:border-[#1769C2]/50 hover:bg-[#E3EEFB]/40 cursor-pointer"
+                    className="flex items-center justify-between rounded-xl border border-primary/15 bg-page px-3 py-2 text-left transition-colors hover:border-primary/40 hover:bg-surface-subtle cursor-pointer"
                   >
                     <div>
-                      <div className="text-xs font-medium text-[#1B2733]">
+                      <div className="text-xs font-medium text-ink">
                         {acc.role}
                       </div>
-                      <div className="text-[11px] text-[#5A6876]">
+                      <div className="text-[11px] text-muted">
                         {acc.email}
                       </div>
                     </div>
-                    <span className="max-w-[160px] text-right text-[11px] text-[#5A6876]">
+                    <span className="max-w-[160px] text-right text-[11px] text-muted">
                       {acc.hint}
                     </span>
                   </button>

@@ -200,7 +200,7 @@ describe("App shell, login, navigation badges and v2 placeholders", () => {
       expect(screen.getByRole("button", { name: new RegExp(label) })).toBeInTheDocument();
     }
 
-    // Live red badges (#D93636)
+    // Live danger badges (bg-danger)
     await waitFor(() => {
       expect(screen.getByTestId("nav-badge-leads")).toHaveTextContent("3");
       expect(screen.getByTestId("nav-badge-tasks")).toHaveTextContent("1");

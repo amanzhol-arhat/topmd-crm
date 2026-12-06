@@ -354,11 +354,11 @@ export function DialogsPage({
         <Card className="mx-auto max-w-xl">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
-              <Shield className="h-4 w-4 text-[#1769C2]" />
+              <Shield className="h-4 w-4 text-primary" />
               Диалоги пациентов недоступны для роли «Команда TopMD»
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-sm text-[#5A6876]">
+          <CardContent className="text-sm text-muted">
             В соответствии с требованиями локальности и защиты персональных
             данных (РК) переписка с пациентами клиник изолирована от
             внутреннего контура TopMD.
@@ -383,14 +383,14 @@ export function DialogsPage({
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Top Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DCE3EA] bg-white px-5 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-default bg-surface px-5 py-3">
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">
-            <h1 className="text-[16px] font-semibold text-[#1B2733]">
+            <h1 className="text-[16px] font-semibold text-ink">
               Диалоги — открытые линии
             </h1>
             {counts && (
-              <span className="rounded-full bg-[#EEF2F6] px-2 py-0.5 text-xs font-medium text-[#5A6876]">
+              <span className="rounded-full bg-surface-subtle px-2.5 py-0.5 font-mono text-xs font-medium text-muted tabular-nums">
                 {counts.total}
               </span>
             )}
@@ -409,10 +409,10 @@ export function DialogsPage({
                   type="button"
                   onClick={() => setChannelFilter(ch.id)}
                   className={cn(
-                    "cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium transition-colors",
+                    "cursor-pointer rounded-full px-3 py-1 text-xs font-medium transition-colors",
                     active
-                      ? "bg-[#1769C2] text-white"
-                      : "bg-[#EEF2F6] text-[#33414E] hover:bg-[#DCE3EA]",
+                      ? "bg-primary text-white"
+                      : "bg-surface-subtle text-body hover:bg-primary/15",
                   )}
                 >
                   {ch.label}
@@ -426,9 +426,9 @@ export function DialogsPage({
           {counts && counts.need_operator > 0 && (
             <span
               data-testid="dialogs-urgent-counter"
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#F5C2C2] bg-[#FEECEC] px-2.5 py-1 text-xs font-semibold text-[#B42323]"
+              className="inline-flex items-center gap-1.5 rounded-full border border-danger-border-strong bg-danger-subtle px-2.5 py-1 text-xs font-semibold text-danger-strong"
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-[#D93636]" />
+              <span className="h-1.5 w-1.5 rounded-full bg-danger" />
               Нужен оператор: {counts.need_operator}
             </span>
           )}
@@ -446,7 +446,7 @@ export function DialogsPage({
       </div>
 
       {/* Status filter strip */}
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-[#E6EBF0] bg-[#F8FAFC] px-5 py-2">
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-divider bg-surface-subtle px-5 py-2">
         {STATE_FILTERS.map((st) => {
           const active = stateFilter === st.id;
           return (
@@ -455,10 +455,10 @@ export function DialogsPage({
               type="button"
               onClick={() => setStateFilter(st.id)}
               className={cn(
-                "cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                "cursor-pointer rounded-full px-3 py-1 text-xs font-medium transition-colors",
                 active
-                  ? "bg-[#0E2A3E] text-white"
-                  : "text-[#5A6876] hover:bg-[#E6EBF0] hover:text-[#1B2733]",
+                  ? "bg-sidebar text-white"
+                  : "text-muted hover:bg-surface hover:text-ink",
               )}
             >
               {st.label}
@@ -467,7 +467,7 @@ export function DialogsPage({
         })}
 
         {isSupport && (
-          <div className="ml-auto inline-flex items-center gap-1.5 rounded-md border border-[#FDE68A] bg-[#FEF9E7] px-2.5 py-1 text-xs text-[#92400E]">
+          <div className="ml-auto inline-flex items-center gap-1.5 rounded-full border border-warning-border-soft bg-warning-tint px-3 py-1 text-xs text-warning-strong">
             <Shield className="h-3.5 w-3.5" />
             Режим поддержки (PII Masking, только чтение)
           </div>
@@ -475,7 +475,7 @@ export function DialogsPage({
       </div>
 
       {error && (
-        <div className="flex items-center gap-2 border-b border-[#F5C2C2] bg-[#FEECEC] px-5 py-2 text-xs text-[#B42323]">
+        <div className="flex items-center gap-2 border-b border-danger-border-strong bg-danger-subtle px-5 py-2 text-xs text-danger-strong">
           <AlertCircle className="h-4 w-4 shrink-0" />
           <span>{error}</span>
         </div>
@@ -487,20 +487,20 @@ export function DialogsPage({
         <aside
           aria-label="Список диалогов"
           data-testid="dialogs-list"
-          className="flex w-[360px] shrink-0 flex-col border-r border-[#DCE3EA] bg-white"
+          className="flex w-[360px] shrink-0 flex-col border-r border-default bg-surface"
         >
           <div
             onScroll={onInteract}
-            className="flex-1 overflow-y-auto divide-y divide-[#E6EBF0]"
+            className="flex-1 overflow-y-auto divide-y divide-divider"
           >
             {loading && dialogs.length === 0 ? (
-              <div className="flex items-center justify-center py-12 text-xs text-[#5A6876]">
-                <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#1769C2]" />
+              <div className="flex items-center justify-center py-12 text-xs text-muted">
+                <Loader2 className="mr-2 h-4 w-4 animate-spin text-primary" />
                 Загружаем диалоги...
               </div>
             ) : dialogs.length === 0 ? (
-              <div className="px-5 py-12 text-center text-sm text-[#5A6876]">
-                <MessageSquare className="mx-auto mb-2 h-7 w-7 text-[#8B98A6]" />
+              <div className="px-5 py-12 text-center text-sm text-muted">
+                <MessageSquare className="mx-auto mb-2 h-7 w-7 text-subtle" />
                 Диалогов по текущим фильтрам нет
               </div>
             ) : (
@@ -524,39 +524,39 @@ export function DialogsPage({
                     className={cn(
                       "w-full cursor-pointer border-l-[3px] px-4 py-3 text-left transition-colors",
                       isSelected
-                        ? "border-l-[#1769C2] bg-[#EBF3FE]/70"
+                        ? "border-l-primary bg-primary-subtle/70"
                         : st.hot
-                          ? "border-l-[#D93636] bg-[#FEF2F2]/55 hover:bg-[#FEECEC]/70"
-                          : "border-l-transparent bg-white hover:bg-[#F8FAFC]",
+                          ? "border-l-danger bg-danger-tint/55 hover:bg-danger-subtle/70"
+                          : "border-l-transparent bg-surface hover:bg-surface-subtle",
                     )}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="truncate text-[13.5px] font-semibold text-[#1B2733]">
+                        <div className="truncate text-[13.5px] font-semibold text-ink">
                           {dlg.contact.display_name}
                         </div>
-                        <div className="truncate text-[11.5px] text-[#5A6876]">
+                        <div className="truncate text-[11.5px] text-muted">
                           {displayOrDash(contactHandle)}
                         </div>
                       </div>
-                      <span className="shrink-0 text-[11px] text-[#5A6876]">
+                      <span className="shrink-0 font-mono text-[11px] text-muted tabular-nums">
                         {formatShortTime(dlg.last_message_at)}
                       </span>
                     </div>
 
-                    <p className="mt-1.5 line-clamp-2 text-xs leading-snug text-[#33414E]">
+                    <p className="mt-1.5 line-clamp-2 text-xs leading-snug text-body">
                       {displayOrDash(dlg.last_message)}
                     </p>
 
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
                       <span
-                        className="inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium"
+                        className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
                         style={{ backgroundColor: ch.bg, color: ch.fg }}
                       >
                         {ch.label}
                       </span>
                       <span
-                        className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-medium"
+                        className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium"
                         style={{
                           backgroundColor: st.bg,
                           color: st.fg,
@@ -564,12 +564,12 @@ export function DialogsPage({
                         }}
                       >
                         {st.hot && (
-                          <span className="h-1.5 w-1.5 rounded-full bg-[#D93636]" />
+                          <span className="h-1.5 w-1.5 rounded-full bg-danger" />
                         )}
                         {st.label}
                       </span>
                       {dlg.lead_code && (
-                        <span className="ml-auto rounded bg-[#EEF2F6] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[#33414E]">
+                        <span className="ml-auto rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-[11px] font-medium text-body tabular-nums">
                           {dlg.lead_code}
                         </span>
                       )}
@@ -585,26 +585,26 @@ export function DialogsPage({
         <section
           aria-label="Окно диалога"
           data-testid="dialog-chat-panel"
-          className="flex min-w-0 flex-1 flex-col bg-[#EEF2F6]"
+          className="flex min-w-0 flex-1 flex-col bg-page"
         >
           {!activeDialog ? (
-            <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-sm text-[#5A6876]">
-              <MessageSquare className="mb-2 h-8 w-8 text-[#8B98A6]" />
+            <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-sm text-muted">
+              <MessageSquare className="mb-2 h-8 w-8 text-subtle" />
               Выберите диалог в списке слева, чтобы просмотреть переписку или
               перехватить чат у AI-бота.
             </div>
           ) : (
             <>
               {/* Chat Header */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DCE3EA] bg-white px-5 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-default bg-surface px-5 py-3">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="truncate text-[15px] font-semibold text-[#1B2733]">
+                    <h2 className="truncate text-[15px] font-semibold text-ink">
                       {activeDialog.contact.display_name}
                     </h2>
                     {activeChannelCfg && (
                       <span
-                        className="inline-flex items-center rounded px-2 py-0.5 text-[11px] font-medium"
+                        className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium"
                         style={{
                           backgroundColor: activeChannelCfg.bg,
                           color: activeChannelCfg.fg,
@@ -616,7 +616,7 @@ export function DialogsPage({
                     {activeStateCfg && (
                       <span
                         data-testid="active-dialog-state"
-                        className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold"
+                        className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold"
                         style={{
                           backgroundColor: activeStateCfg.bg,
                           color: activeStateCfg.fg,
@@ -624,14 +624,14 @@ export function DialogsPage({
                         }}
                       >
                         {activeStateCfg.hot && (
-                          <span className="h-1.5 w-1.5 rounded-full bg-[#D93636]" />
+                          <span className="h-1.5 w-1.5 rounded-full bg-danger" />
                         )}
                         {activeStateCfg.label}
                       </span>
                     )}
                   </div>
 
-                  <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-[#5A6876]">
+                  <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-muted">
                     <span>
                       {displayOrDash(
                         activeDialog.contact.ig_username ||
@@ -647,9 +647,14 @@ export function DialogsPage({
                         type="button"
                         data-testid="open-linked-lead"
                         onClick={() => setDrawerLeadId(activeDialog.lead_id!)}
-                        className="inline-flex cursor-pointer items-center gap-1 font-medium text-[#1769C2] hover:underline"
+                        className="inline-flex cursor-pointer items-center gap-1 font-medium text-primary hover:underline"
                       >
-                        <span>Заявка {activeDialog.lead_code}</span>
+                        <span>
+                          Заявка{" "}
+                          <span className="font-mono tabular-nums">
+                            {activeDialog.lead_code}
+                          </span>
+                        </span>
                         {activeLeadStageCfg && (
                           <Badge
                             variant="neutral"
@@ -727,7 +732,7 @@ export function DialogsPage({
               {notice && (
                 <div
                   role="status"
-                  className="flex items-center gap-2 border-b border-[#BBF7D0] bg-[#E6F5ED] px-5 py-2 text-xs text-[#156B3B]"
+                  className="flex items-center gap-2 border-b border-success-border-soft bg-success-subtle px-5 py-2 text-xs text-success-strong"
                 >
                   <CheckCircle2 className="h-4 w-4 shrink-0" />
                   <span>{notice}</span>
@@ -735,7 +740,7 @@ export function DialogsPage({
               )}
 
               {messagesError && (
-                <div className="flex items-center gap-2 border-b border-[#F5C2C2] bg-[#FEECEC] px-5 py-2 text-xs text-[#B42323]">
+                <div className="flex items-center gap-2 border-b border-danger-border-strong bg-danger-subtle px-5 py-2 text-xs text-danger-strong">
                   <AlertCircle className="h-4 w-4 shrink-0" />
                   <span>{messagesError}</span>
                 </div>
@@ -747,12 +752,12 @@ export function DialogsPage({
                 className="flex-1 space-y-3 overflow-y-auto px-5 py-4"
               >
                 {messagesLoading && messages.length === 0 ? (
-                  <div className="flex items-center justify-center py-10 text-xs text-[#5A6876]">
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#1769C2]" />
+                  <div className="flex items-center justify-center py-10 text-xs text-muted">
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin text-primary" />
                     Загружаем сообщения...
                   </div>
                 ) : messages.length === 0 ? (
-                  <div className="py-10 text-center text-xs text-[#5A6876]">
+                  <div className="py-10 text-center text-xs text-muted">
                     Сообщений в этом диалоге пока нет.
                   </div>
                 ) : (
@@ -769,10 +774,10 @@ export function DialogsPage({
                           isOperator || isBot ? "items-end" : "items-start",
                         )}
                       >
-                        <div className="mb-1 flex items-center gap-1.5 text-[11px] text-[#5A6876]">
-                          {isBot && <Bot className="h-3 w-3 text-[#16539A]" />}
+                        <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted">
+                          {isBot && <Bot className="h-3 w-3 text-primary-strong" />}
                           {isOperator && (
-                            <User className="h-3 w-3 text-[#1769C2]" />
+                            <User className="h-3 w-3 text-primary" />
                           )}
                           <span className="font-medium">
                             {isOperator
@@ -781,17 +786,19 @@ export function DialogsPage({
                                 ? "AI-бот"
                                 : "Пациент"}
                           </span>
-                          <span>· {formatDateTime(msg.created_at)}</span>
+                          <span className="font-mono tabular-nums">
+                            · {formatDateTime(msg.created_at)}
+                          </span>
                         </div>
 
                         <div
                           className={cn(
-                            "max-w-[78%] whitespace-pre-wrap rounded-xl px-3.5 py-2.5 text-[13.5px] leading-relaxed shadow-2xs",
+                            "max-w-[78%] whitespace-pre-wrap rounded-2xl px-3.5 py-2.5 text-[13.5px] leading-relaxed shadow-2xs",
                             isOperator
-                              ? "rounded-tr-xs bg-[#1769C2] text-white"
+                              ? "rounded-tr-xs bg-primary text-white"
                               : isBot
-                                ? "rounded-tr-xs border border-[#CBD5E1] bg-[#F8FAFC] text-[#1B2733]"
-                                : "rounded-tl-xs border border-[#DCE3EA] bg-white text-[#1B2733]",
+                                ? "rounded-tr-xs border border-primary/20 bg-surface-subtle text-ink"
+                                : "rounded-tl-xs border border-primary/15 bg-surface text-ink",
                           )}
                         >
                           {msg.body}
@@ -805,9 +812,9 @@ export function DialogsPage({
 
               {/* Composer */}
               {canMutate && (
-                <div className="border-t border-[#DCE3EA] bg-white px-5 py-3">
+                <div className="border-t border-default bg-surface px-5 py-3">
                   {activeDialog.state === "bot" && (
-                    <div className="mb-2 flex items-center justify-between gap-2 rounded-md border border-[#BFDBFE] bg-[#EBF3FE] px-3 py-1.5 text-xs text-[#16539A]">
+                    <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-primary-border bg-primary-subtle px-3 py-1.5 text-xs text-primary-strong">
                       <span>
                         Сейчас диалог ведёт AI-бот. Нажмите «Взять диалог у
                         бота», чтобы поставить бота на паузу перед ответом.
@@ -816,7 +823,7 @@ export function DialogsPage({
                   )}
 
                   {activeDialog.state === "closed" ? (
-                    <div className="flex items-center justify-between gap-2 rounded-md border border-[#DCE3EA] bg-[#F8FAFC] px-3 py-2 text-xs text-[#5A6876]">
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-default bg-surface-subtle px-3 py-2 text-xs text-muted">
                       <span>
                         Диалог закрыт. Чтобы продолжить переписку, нажмите
                         «Взять диалог у бота».
