@@ -584,6 +584,40 @@ export interface ProjectDTO {
   created_at: string;
 }
 
+export interface CreateProjectPayload {
+  organization_id: string;
+  name: string;
+  channel: ProjectChannelId;
+  state?: ProjectStateId;
+  tags?: string[];
+  current_status?: string;
+  next_step?: string;
+}
+
+export interface UpdateProjectPayload {
+  name?: string;
+  channel?: ProjectChannelId;
+  state?: ProjectStateId;
+  tags?: string[];
+  current_status?: string;
+  next_step?: string;
+}
+
+export const PROJECT_CHANNELS: readonly { id: ProjectChannelId; label: string }[] = [
+  { id: "voice", label: "Голос" },
+  { id: "wa", label: "WhatsApp" },
+  { id: "ig", label: "Instagram" },
+  { id: "analytics", label: "Аналитика" },
+  { id: "internal", label: "Внутренний" },
+] as const;
+
+export const PROJECT_STATE_ORDER: readonly ProjectStateId[] = [
+  "prod",
+  "test",
+  "pilot",
+  "dev",
+] as const;
+
 export interface ProjectStateConfig {
   label: string;
   bg: string;

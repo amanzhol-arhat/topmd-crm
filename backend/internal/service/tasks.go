@@ -34,6 +34,7 @@ type TaskStore interface {
 	CreateTask(ctx context.Context, arg sqlc.CreateTaskParams) (sqlc.Task, error)
 	UpdateTaskInScopes(ctx context.Context, arg sqlc.UpdateTaskInScopesParams) (sqlc.Task, error)
 	ToggleTaskDoneInScopes(ctx context.Context, arg sqlc.ToggleTaskDoneInScopesParams) (sqlc.Task, error)
+	DeleteTaskInScopes(ctx context.Context, arg sqlc.DeleteTaskInScopesParams) (int64, error)
 }
 
 // TaskDTO is the API representation of a task.
@@ -360,6 +361,34 @@ func (s *TaskService) ToggleTask(ctx context.Context, p Principal, taskID pgtype
 		return TaskDTO{}, fmt.Errorf("toggle task: %w", err)
 	}
 	return s.reloadTask(ctx, toggled, scopes)
+}
+
+// DeleteTask permanently deletes a visible task.
+// Allowed strictly for clinic_admin (scope = 'clinic' in their own organization)
+// and topmd_team (scope = 'internal'). clinic_operator and topmd_support receive ErrForbidden.
+func (s *TaskService) DeleteTask(ctx context.Context, p Principal, taskID pgtype.UUID, requestedOrgID string) error {
+	if s.store == nil {
+		return ErrUnauthorized
+	}
+	if p.Role != RoleClinicAdmin && p.Role != RoleTopMDTeam {
+		return ErrForbidden
+	}
+	current, scopes, err := s.locateTask(ctx, p, taskID, requestedOrgID)
+	if err != nil {
+		return err
+	}
+	affected, err := s.store.DeleteTaskInScopes(ctx, sqlc.DeleteTaskInScopesParams{
+		ID:             current.ID,
+		OrganizationID: current.OrganizationID,
+		Scopes:         scopes,
+	})
+	if err != nil {
+		return fmt.Errorf("delete task: %w", err)
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // locateTask finds a task within the principal's visible organizations and scopes.

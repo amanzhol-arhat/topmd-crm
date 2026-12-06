@@ -34,6 +34,7 @@ type Querier interface {
 	DeleteLead(ctx context.Context, arg DeleteLeadParams) error
 	DeleteProject(ctx context.Context, arg DeleteProjectParams) error
 	DeleteTask(ctx context.Context, arg DeleteTaskParams) error
+	DeleteTaskInScopes(ctx context.Context, arg DeleteTaskInScopesParams) (int64, error)
 	FindLatestLeadByContact(ctx context.Context, arg FindLatestLeadByContactParams) (Lead, error)
 	FindRecentActiveLeadByContact(ctx context.Context, arg FindRecentActiveLeadByContactParams) (Lead, error)
 	GetContactByID(ctx context.Context, arg GetContactByIDParams) (Contact, error)

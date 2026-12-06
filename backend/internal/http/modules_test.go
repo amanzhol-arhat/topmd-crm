@@ -110,6 +110,18 @@ func (s *fakeSecurityStore) ToggleTaskDoneInScopes(_ context.Context, arg sqlc.T
 	return task, nil
 }
 
+func (s *fakeSecurityStore) DeleteTaskInScopes(_ context.Context, arg sqlc.DeleteTaskInScopesParams) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := service.FormatUUID(arg.ID)
+	task, ok := s.tasks[key]
+	if !ok || task.OrganizationID != arg.OrganizationID || !slices.Contains(arg.Scopes, task.Scope) {
+		return 0, nil
+	}
+	delete(s.tasks, key)
+	return 1, nil
+}
+
 // --- fakeModulesStore: projects + leads aggregates on top of fakeSecurityStore ---
 
 const (
@@ -412,7 +424,14 @@ func TestTasksAPI_ScopeIsolationRBACAndMutations(t *testing.T) {
 			{"support cannot list tasks", support, http.MethodGet, "/api/tasks", "", http.StatusForbidden},
 			{"support cannot create tasks", support, http.MethodPost, "/api/tasks", `{"title":"Задача"}`, http.StatusForbidden},
 			{"support cannot toggle tasks", support, http.MethodPost, "/api/tasks/" + taskRakhatClinic + "/toggle", "", http.StatusForbidden},
+			{"support cannot delete tasks", support, http.MethodDelete, "/api/tasks/" + taskRakhatClinic, "", http.StatusForbidden},
+			{"clinic operator cannot delete own clinic task", rakhatOp, http.MethodDelete, "/api/tasks/" + taskRakhatClinic, "", http.StatusForbidden},
+			{"clinic admin cannot delete ndda clinic task", rakhatAdmin, http.MethodDelete, "/api/tasks/" + taskNDDAClinic, "", http.StatusNotFound},
+			{"clinic admin cannot delete ndda clinic task with query org", rakhatAdmin, http.MethodDelete, "/api/tasks/" + taskNDDAClinic + "?organization_id=ndda", "", http.StatusNotFound},
+			{"clinic admin cannot delete own-org internal task", rakhatAdmin, http.MethodDelete, "/api/tasks/" + taskRakhatInternal, "", http.StatusNotFound},
+			{"team cannot delete clinic task", team, http.MethodDelete, "/api/tasks/" + taskRakhatClinic, "", http.StatusNotFound},
 			{"anonymous cannot create tasks", nil, http.MethodPost, "/api/tasks", `{"title":"Задача"}`, http.StatusUnauthorized},
+			{"anonymous cannot delete tasks", nil, http.MethodDelete, "/api/tasks/" + taskRakhatClinic, "", http.StatusUnauthorized},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -540,6 +559,31 @@ func TestTasksAPI_ScopeIsolationRBACAndMutations(t *testing.T) {
 		ndda := decodeBody[struct{ Items []service.TaskDTO }](t, doModulesRequest(t, router, nddaOp, http.MethodGet, "/api/tasks", ""))
 		if slices.ContainsFunc(ndda.Items, func(it service.TaskDTO) bool { return it.ID == task.ID }) {
 			t.Fatalf("ndda operator must not see an internal task")
+		}
+	})
+
+	t.Run("clinic admin deletes own clinic task and topmd_team deletes internal task", func(t *testing.T) {
+		rec := doModulesRequest(t, router, rakhatAdmin, http.MethodDelete, "/api/tasks/"+taskRakhatClinic, "")
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("clinic_admin delete status = %d, want 204; body=%s", rec.Code, rec.Body.String())
+		}
+		if got := doModulesRequest(t, router, rakhatAdmin, http.MethodGet, "/api/tasks/"+taskRakhatClinic, ""); got.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 after delete, got %d", got.Code)
+		}
+		if again := doModulesRequest(t, router, rakhatAdmin, http.MethodDelete, "/api/tasks/"+taskRakhatClinic, ""); again.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 on second delete, got %d", again.Code)
+		}
+
+		rec = doModulesRequest(t, router, team, http.MethodDelete, "/api/tasks/"+taskRakhatInternal, "")
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("topmd_team delete internal status = %d, want 204; body=%s", rec.Code, rec.Body.String())
+		}
+		if got := doModulesRequest(t, router, team, http.MethodGet, "/api/tasks/"+taskRakhatInternal, ""); got.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 after team delete, got %d", got.Code)
+		}
+
+		if got := doModulesRequest(t, router, nddaOp, http.MethodGet, "/api/tasks/"+taskNDDAClinic, ""); got.Code != http.StatusOK {
+			t.Fatalf("ndda clinic task must remain intact, got %d", got.Code)
 		}
 	})
 }

@@ -44,6 +44,7 @@
 | `POST` | `/api/tasks` | `clinic_operator`, `clinic_admin`, `topmd_team` | Создание задачи: клиники — только `scope = 'clinic'` в своей организации (`internal` → `403`); `topmd_team` — только `scope = 'internal'` (`clinic` → `403`), `organization_id` из тела валидируется | implemented (CRM-9) |
 | `PATCH` | `/api/tasks/{id}` | `clinic_operator`, `clinic_admin`, `topmd_team` | Частичное обновление `title`, `project_id`, `assignee_id`/`assignee_label`, `due_at` (`null` — снять срок), `is_done`; `scope`, `organization_id`, `lead_id` неизменяемы | implemented (CRM-9) |
 | `POST` | `/api/tasks/{id}/toggle` | `clinic_operator`, `clinic_admin`, `topmd_team` | Переключение `is_done` в рамках видимых `organization_id` и `scope` (`404` для чужих, `internal` у клиник и `clinic` у `topmd_team`) | implemented (CRM-9) |
+| `DELETE` | `/api/tasks/{id}` | `clinic_admin`, `topmd_team` | Удаление задачи (`204 No Content`): `clinic_admin` — только `scope = 'clinic'` своей клиники; `topmd_team` — только `scope = 'internal'`; `clinic_operator` и `topmd_support` → `403`, чужая клиника / чужой `scope` → `404` | implemented |
 | `GET` | `/api/projects` | `clinic_operator`, `clinic_admin`, `topmd_team` | Карточки проектов внедрения со счётчиками `leads_count`, `active_leads_count`, `open_tasks_count`; клиники — только своя организация и только задачи `scope = 'clinic'` в счётчике; `topmd_team` — все организации (опц. `?organization_id=`), счётчик по `clinic` + `internal` | implemented (CRM-9) |
 | `POST` | `/api/projects` | `topmd_team` | Создание проекта внедрения в указанной (валидируемой) организации | implemented (CRM-9) |
 | `PATCH` | `/api/projects/{id}` | `topmd_team` | Частичное обновление `name`, `channel`, `state`, `tags`, `current_status`, `next_step` | implemented (CRM-9) |
@@ -313,11 +314,12 @@
 
 - **Видимость задач** (`organization_id` всегда из контекста, кроме валидируемого `organization_id` у `topmd_team`):
 
-| Роль | Чтение | Создание | `PATCH` / `toggle` |
-| :--- | :--- | :--- | :--- |
-| `clinic_operator`, `clinic_admin` | `scope = 'clinic'` своей организации | только `scope = 'clinic'` своей организации; `project_id`, `lead_id`, `assignee_id` проверяются в той же организации | только видимые задачи, иначе `404` |
-| `topmd_team` | только `scope = 'internal'` всех организаций (правило CRM-3) | только `scope = 'internal'` (`clinic` → `403`); `organization_id` по умолчанию `topmd_internal`; `lead_id` → `403` | только видимые задачи, задачи `clinic` → `404` |
-| `topmd_support` | `403` | `403` | `403` |
+| Роль | Чтение | Создание | `PATCH` / `toggle` | `DELETE` |
+| :--- | :--- | :--- | :--- | :--- |
+| `clinic_operator` | `scope = 'clinic'` своей организации | только `scope = 'clinic'` своей организации; `project_id`, `lead_id`, `assignee_id` проверяются в той же организации | только видимые задачи, иначе `404` | `403` |
+| `clinic_admin` | `scope = 'clinic'` своей организации | только `scope = 'clinic'` своей организации; `project_id`, `lead_id`, `assignee_id` проверяются в той же организации | только видимые задачи, иначе `404` | только `scope = 'clinic'` своей организации (`204`), иначе `404` |
+| `topmd_team` | только `scope = 'internal'` всех организаций (правило CRM-3) | только `scope = 'internal'` (`clinic` → `403`); `organization_id` по умолчанию `topmd_internal`; `lead_id` → `403` | только видимые задачи, задачи `clinic` → `404` | только `scope = 'internal'` (`204`), задачи `clinic` → `404` |
+| `topmd_support` | `403` | `403` | `403` | `403` |
 
 - **Нагрузка клиник для `topmd_team`** видна только агрегатами: `open_tasks_count` в `GET /api/projects` (по `clinic` + `internal`) и KPI в `GET /api/analytics/summary`. Строки задач `scope = 'clinic'` (названия, ответственные, сроки) команде не отдаются.
 
@@ -328,6 +330,7 @@
   - Errors: `400` (пустой/длинный `title`, невалидный `due_at`, проект/заявка/ответственный не из организации задачи, неизвестная организация), `403` (клиника создаёт `internal`, `topmd_team` создаёт `clinic` или передаёт `lead_id`, `topmd_support`).
 - **`PATCH /api/tasks/{id}`** — Request (все поля опциональны): `{"title": "...", "project_id": "", "assignee_id": "", "assignee_label": "...", "due_at": null, "is_done": true}`. Пустая строка в `project_id` / `assignee_id` снимает привязку, `due_at: null` или `""` снимает срок. Response `200 OK`: `TaskDTO`.
 - **`POST /api/tasks/{id}/toggle`** — без тела, Response `200 OK`: `TaskDTO` с инвертированным `is_done`.
+- **`DELETE /api/tasks/{id}`** (`clinic_admin`, `topmd_team`) — безвозвратное удаление задачи в рамках видимых `organization_id` и `scope`; Response `204 No Content`, чужая клиника или чужой `scope` → `404`, `clinic_operator` / `topmd_support` → `403`.
 - **`GET /api/projects`** — Response `200 OK`: `{"items": [ProjectDTO]}`, где `ProjectDTO` = `id`, `organization_id`, `organization_name`, `name`, `channel` (`voice|wa|ig|analytics|internal`), `state` (`prod|test|pilot|dev`), `tags[]`, `current_status`, `next_step`, `leads_count`, `active_leads_count` (`new|work|cb`), `open_tasks_count` (`is_done = false`, для клиник — только `scope = 'clinic'`), `created_at`. Сортировка: `prod` → `test` → `pilot` → `dev`, затем по имени.
 - **`POST /api/projects`** (`topmd_team`) — Request: `{"organization_id": "ndda", "name": "Instagram NDDA", "channel": "ig", "state": "dev", "tags": ["Instagram"], "current_status": "...", "next_step": "..."}` (`name`, `channel` обязательны; `state` по умолчанию `dev`; теги очищаются от пустых и дублей). Response `201 Created`: `ProjectDTO`.
 - **`PATCH /api/projects/{id}`** (`topmd_team`) — частичное обновление тех же полей, Response `200 OK`: `ProjectDTO`; `404` если проект не найден.

@@ -1,8 +1,15 @@
-import { AlertCircle, Loader2, Lock } from "lucide-react";
+import { AlertCircle, Loader2, Lock, Pencil, Plus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Button } from "@/components/ui/button";
 import { ApiError, listProjects } from "@/lib/api";
 import { displayOrDash } from "@/lib/format";
-import { PROJECT_STATES, type ProjectDTO, type UserProfile } from "@/types/crm";
+import {
+  PROJECT_STATES,
+  type ProjectDTO,
+  type ProjectStateId,
+  type UserProfile,
+} from "@/types/crm";
+import { ProjectModal, type OrganizationOption } from "./ProjectModal";
 
 interface ProjectsPageProps {
   user: UserProfile;
@@ -10,11 +17,29 @@ interface ProjectsPageProps {
   realtimeTick?: number;
 }
 
+const STATE_RANK: Record<ProjectStateId, number> = {
+  prod: 0,
+  test: 1,
+  pilot: 2,
+  dev: 3,
+};
+
+function sortProjects(items: ProjectDTO[]): ProjectDTO[] {
+  return [...items].sort((a, b) => {
+    const diff = (STATE_RANK[a.state] ?? 9) - (STATE_RANK[b.state] ?? 9);
+    if (diff !== 0) return diff;
+    return a.name.localeCompare(b.name, "ru");
+  });
+}
+
 export function ProjectsPage({ user, searchQuery = "", realtimeTick = 0 }: ProjectsPageProps) {
   const canAccess = user.role !== "topmd_support";
+  const canManage = user.role === "topmd_team";
   const [projects, setProjects] = useState<ProjectDTO[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingProject, setEditingProject] = useState<ProjectDTO | null>(null);
 
   const load = useCallback(async () => {
     if (!canAccess) return;
@@ -40,6 +65,61 @@ export function ProjectsPage({ user, searchQuery = "", realtimeTick = 0 }: Proje
     );
   }, [projects, searchQuery]);
 
+  const existingTags = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const p of projects) {
+      for (const raw of p.tags) {
+        const tag = raw.trim();
+        if (!tag) continue;
+        const key = tag.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(tag);
+      }
+    }
+    return out;
+  }, [projects]);
+
+  const organizations = useMemo<OrganizationOption[]>(() => {
+    const map = new Map<string, string>();
+    for (const p of projects) {
+      if (!map.has(p.organization_id)) {
+        map.set(p.organization_id, p.organization_name);
+      }
+    }
+    if (!map.has(user.organization_id)) {
+      map.set(user.organization_id, user.organization_name);
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+  }, [projects, user.organization_id, user.organization_name]);
+
+  const openCreate = () => {
+    setEditingProject(null);
+    setModalOpen(true);
+  };
+
+  const openEdit = (p: ProjectDTO) => {
+    setEditingProject(p);
+    setModalOpen(true);
+  };
+
+  const handleCloseModal = () => {
+    setModalOpen(false);
+    setEditingProject(null);
+  };
+
+  const handleSaved = (saved: ProjectDTO, mode: "create" | "edit") => {
+    setProjects((prev) =>
+      sortProjects(
+        mode === "edit"
+          ? prev.map((item) => (item.id === saved.id ? saved : item))
+          : [...prev, saved],
+      ),
+    );
+    handleCloseModal();
+  };
+
   if (!canAccess) {
     return (
       <div className="flex flex-1 items-center justify-center p-6">
@@ -59,13 +139,23 @@ export function ProjectsPage({ user, searchQuery = "", realtimeTick = 0 }: Proje
   return (
     <div className="flex-1 overflow-y-auto p-6">
       <div className="mx-auto flex max-w-6xl flex-col gap-4">
-        <div>
-          <h1 className="text-lg font-semibold text-[#1B2733]">Проекты</h1>
-          <p className="text-xs text-[#5A6876]">
-            {user.role === "topmd_team"
-              ? "Проекты внедрения по всем клиникам и платформе TopMD"
-              : `Проекты внедрения: ${user.organization_name}`}
-          </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <div>
+            <h1 className="text-lg font-semibold text-[#1B2733]">Проекты</h1>
+            <p className="text-xs text-[#5A6876]">
+              {canManage
+                ? "Проекты внедрения по всем клиникам и платформе TopMD"
+                : `Проекты внедрения: ${user.organization_name}`}
+            </p>
+          </div>
+          {canManage && (
+            <div className="ml-auto">
+              <Button size="sm" onClick={openCreate}>
+                <Plus className="h-3.5 w-3.5" />
+                Проект
+              </Button>
+            </div>
+          )}
         </div>
 
         {error && (
@@ -105,12 +195,25 @@ export function ProjectsPage({ user, searchQuery = "", realtimeTick = 0 }: Proje
                         {p.name}
                       </h2>
                     </div>
-                    <span
-                      className="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold"
-                      style={{ backgroundColor: state.bg, color: state.fg }}
-                    >
-                      {state.label}
-                    </span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span
+                        className="whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold"
+                        style={{ backgroundColor: state.bg, color: state.fg }}
+                      >
+                        {state.label}
+                      </span>
+                      {canManage && (
+                        <button
+                          type="button"
+                          onClick={() => openEdit(p)}
+                          aria-label={`Редактировать проект «${p.name}»`}
+                          title="Редактировать проект"
+                          className="rounded-md p-1 text-[#5A6876] transition-colors hover:bg-[#EEF2F6] hover:text-[#1B2733] cursor-pointer"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {p.tags.length > 0 && (
@@ -150,6 +253,18 @@ export function ProjectsPage({ user, searchQuery = "", realtimeTick = 0 }: Proje
           </div>
         )}
       </div>
+
+      {canManage && (
+        <ProjectModal
+          open={modalOpen}
+          project={editingProject}
+          organizations={organizations}
+          defaultOrganizationId={user.organization_id}
+          existingTags={existingTags}
+          onClose={handleCloseModal}
+          onSaved={handleSaved}
+        />
+      )}
     </div>
   );
 }

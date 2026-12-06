@@ -46,6 +46,7 @@ export function App() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [badges, setBadges] = useState<NavBadges>(EMPTY_BADGES);
+  const [badgesLoaded, setBadgesLoaded] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [realtimeTick, setRealtimeTick] = useState(0);
   const [lastUpdatedLeadId, setLastUpdatedLeadId] = useState<string | null>(
@@ -159,14 +160,17 @@ export function App() {
           ? needOperatorDialogs
           : prev.needOperatorDialogs,
     }));
+    setBadgesLoaded(true);
   }, []);
 
   useEffect(() => {
     if (!user) {
       setBadges(EMPTY_BADGES);
+      setBadgesLoaded(false);
       setLiveToasts([]);
       return;
     }
+    setBadgesLoaded(false);
     if (user.role === "topmd_support") {
       setLiveToasts([]);
     }
@@ -266,6 +270,7 @@ export function App() {
     } finally {
       setUser(null);
       setBadges(EMPTY_BADGES);
+      setBadgesLoaded(false);
       setSearchQuery("");
       navigate("/login", { replace: true });
     }
@@ -323,6 +328,7 @@ export function App() {
       activeSection={section}
       onSelectSection={handleSelectSection}
       badges={badges}
+      badgesLoaded={badgesLoaded}
       systemNotifications={systemNotifications}
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}

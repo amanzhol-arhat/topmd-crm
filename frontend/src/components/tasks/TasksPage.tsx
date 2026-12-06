@@ -1,7 +1,14 @@
-import { AlertCircle, Check, Loader2, Lock, Plus } from "lucide-react";
+import { AlertCircle, Check, Loader2, Lock, Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { ApiError, listProjects, listTasks, toggleTask } from "@/lib/api";
+import { Dialog } from "@/components/ui/dialog";
+import {
+  ApiError,
+  deleteTask,
+  listProjects,
+  listTasks,
+  toggleTask,
+} from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { ProjectDTO, TaskDTO, UserProfile } from "@/types/crm";
 import { CreateTaskModal } from "./CreateTaskModal";
@@ -36,6 +43,7 @@ export function TasksPage({
 }: TasksPageProps) {
   const isTeam = user.role === "topmd_team";
   const canAccess = user.role !== "topmd_support";
+  const canDelete = user.role === "clinic_admin" || user.role === "topmd_team";
 
   const [tasks, setTasks] = useState<TaskDTO[]>([]);
   const [projects, setProjects] = useState<ProjectDTO[]>([]);
@@ -44,6 +52,9 @@ export function TasksPage({
   const [pendingIds, setPendingIds] = useState<Set<string>>(new Set());
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("open");
   const [createOpen, setCreateOpen] = useState(false);
+  const [deletingTask, setDeletingTask] = useState<TaskDTO | null>(null);
+  const [deleteSubmitting, setDeleteSubmitting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const load = useCallback(async () => {
@@ -127,6 +138,35 @@ export function TasksPage({
     setCreateOpen(false);
     setTasks((prev) => [task, ...prev]);
     setNowMs(Date.now());
+  };
+
+  const openDeleteDialog = (task: TaskDTO) => {
+    setDeleteError(null);
+    setDeletingTask(task);
+  };
+
+  const closeDeleteDialog = () => {
+    if (deleteSubmitting) return;
+    setDeletingTask(null);
+    setDeleteError(null);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deletingTask || deleteSubmitting) return;
+    setDeleteSubmitting(true);
+    setDeleteError(null);
+    try {
+      await deleteTask(deletingTask.id);
+      setTasks((prev) => prev.filter((t) => t.id !== deletingTask.id));
+      setDeletingTask(null);
+      setError(null);
+    } catch (err) {
+      setDeleteError(
+        err instanceof ApiError ? err.message : "Не удалось удалить задачу",
+      );
+    } finally {
+      setDeleteSubmitting(false);
+    }
   };
 
   if (!canAccess) {
@@ -289,6 +329,19 @@ export function TasksPage({
                       {overdue && <span className="sr-only">Просрочено: </span>}
                       {formatDueLabel(task.due_at, nowMs)}
                     </span>
+
+                    {canDelete && (
+                      <button
+                        type="button"
+                        disabled={pending}
+                        onClick={() => openDeleteDialog(task)}
+                        aria-label={`Удалить задачу «${task.title}»`}
+                        title="Удалить задачу"
+                        className="shrink-0 rounded-md p-1 text-[#8B98A6] transition-colors hover:bg-[#FDE8E8] hover:text-[#B42323] cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    )}
                   </li>
                 );
               })}
@@ -304,6 +357,49 @@ export function TasksPage({
         onClose={() => setCreateOpen(false)}
         onCreated={handleCreated}
       />
+
+      {canDelete && (
+        <Dialog
+          open={deletingTask !== null}
+          onClose={closeDeleteDialog}
+          title="Удалить задачу?"
+          subtitle="Действие нельзя отменить."
+        >
+          <div className="space-y-4">
+            {deleteError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-md border border-[#F8C6C6] bg-[#FDE8E8] px-3 py-2 text-xs text-[#B42323]"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{deleteError}</span>
+              </div>
+            )}
+            <p className="text-sm text-[#33414E]">
+              Задача <b className="text-[#1B2733]">«{deletingTask?.title}»</b> будет
+              удалена навсегда.
+            </p>
+            <div className="flex items-center justify-end gap-2 border-t border-[#E6EBF0] pt-3">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={deleteSubmitting}
+                onClick={closeDeleteDialog}
+              >
+                Отмена
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                disabled={deleteSubmitting}
+                onClick={() => void handleConfirmDelete()}
+              >
+                {deleteSubmitting ? "Удаляем..." : "Удалить"}
+              </Button>
+            </div>
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 }

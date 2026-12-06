@@ -65,9 +65,38 @@ function jsonResponse(body: unknown, status = 200): Response {
   } as Response;
 }
 
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.has(key) ? (store.get(key) ?? null) : null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+}
+
 describe("App shell, login, navigation badges and v2 placeholders", () => {
   beforeEach(() => {
     window.history.replaceState(null, "", "/");
+    Object.defineProperty(window, "localStorage", {
+      value: createMemoryStorage(),
+      configurable: true,
+      writable: true,
+    });
   });
 
   afterEach(() => {
@@ -571,6 +600,176 @@ describe("App shell, login, navigation badges and v2 placeholders", () => {
     expect(popover).toHaveTextContent("Сбой сервиса: valkey");
     expect(popover).not.toHaveTextContent("Новые заявки");
     expect(popover).not.toHaveTextContent("Диалоги: нужен оператор");
+
+    // Clicking the system alert marks it as read and clears the bell badge.
+    fireEvent.click(screen.getByTestId("system-notification-item"));
+    expect(
+      screen.queryByTestId("notifications-bell-badge"),
+    ).not.toBeInTheDocument();
+    expect(popover).toHaveTextContent("Системных уведомлений нет");
+
+    vi.unstubAllGlobals();
+  });
+
+  it("marks bell notifications as read on click / mark-all, persists across reload, and re-alerts on new arrivals", async () => {
+    let newLeadsCount = 3;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/healthz") {
+        return jsonResponse({
+          status: "ok",
+          source: "fixtures",
+          timestamp: "2026-12-06T00:00:00Z",
+          dependencies: {
+            postgres: { status: "ok" },
+            valkey: { status: "ok" },
+          },
+        });
+      }
+      if (url === "/api/auth/me") {
+        return jsonResponse({ user: DEMO_USER });
+      }
+      if (url.startsWith("/api/leads")) {
+        return jsonResponse({
+          ...DEMO_LEADS_RESPONSE,
+          aggregates: {
+            ...DEMO_LEADS_RESPONSE.aggregates,
+            by_status: {
+              ...DEMO_LEADS_RESPONSE.aggregates.by_status,
+              new: { count: newLeadsCount, amount_kzt: 37500 },
+            },
+          },
+        });
+      }
+      if (url === "/api/tasks") {
+        return jsonResponse({
+          items: [
+            {
+              id: "t-1",
+              organization_id: "rakhat",
+              scope: "clinic",
+              title: "Просроченный перезвон",
+              assignee_label: "Оператор 1",
+              due_at: "2020-01-01T10:00:00Z",
+              is_done: false,
+              created_at: "2020-01-01T09:00:00Z",
+            },
+          ],
+        });
+      }
+      if (url.startsWith("/api/dialogs")) {
+        if (url.endsWith("/messages")) {
+          return jsonResponse({
+            dialog: {
+              id: "d-1",
+              organization_id: "rakhat",
+              contact_id: DEMO_LEADS_RESPONSE.items[0].contact.id,
+              channel: "wa",
+              external_chat_id: "wa:+77015550134",
+              state: "need_operator",
+              last_message: "Здравствуйте",
+              last_message_at: "2026-12-06T00:00:00Z",
+              contact: DEMO_LEADS_RESPONSE.items[0].contact,
+            },
+            messages: [],
+          });
+        }
+        return jsonResponse({
+          items: [
+            {
+              id: "d-1",
+              organization_id: "rakhat",
+              contact_id: DEMO_LEADS_RESPONSE.items[0].contact.id,
+              channel: "wa",
+              external_chat_id: "wa:+77015550134",
+              state: "need_operator",
+              last_message: "Здравствуйте",
+              last_message_at: "2026-12-06T00:00:00Z",
+              contact: DEMO_LEADS_RESPONSE.items[0].contact,
+            },
+            {
+              id: "d-2",
+              organization_id: "rakhat",
+              contact_id: DEMO_LEADS_RESPONSE.items[0].contact.id,
+              channel: "ig",
+              external_chat_id: "ig:@test",
+              state: "need_operator",
+              last_message: "Подскажите цену",
+              last_message_at: "2026-12-06T00:01:00Z",
+              contact: DEMO_LEADS_RESPONSE.items[0].contact,
+            },
+          ],
+          counts: {
+            total: 2,
+            bot: 0,
+            need_operator: 2,
+            night_callback: 0,
+            closed_by_bot: 0,
+            closed: 0,
+          },
+          need_operator_count: 2,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { unmount } = render(<App />);
+
+    // 3 new leads + 2 dialogs + 1 overdue task = 6 unread notifications
+    await waitFor(() => {
+      expect(screen.getByTestId("notifications-bell-badge")).toHaveTextContent("6");
+      expect(screen.getByTestId("nav-badge-leads")).toHaveTextContent("3");
+      expect(screen.getByTestId("nav-badge-dialogs")).toHaveTextContent("2");
+      expect(screen.getByTestId("nav-badge-tasks")).toHaveTextContent("1");
+    });
+
+    // Click "Новые заявки" in bell -> clears both bell count and sidebar leads badge
+    fireEvent.click(screen.getByTestId("notifications-bell"));
+    const popover = screen.getByTestId("notifications-popover");
+    fireEvent.click(screen.getByRole("button", { name: /Новые заявки/ }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("notifications-bell-badge")).toHaveTextContent("3");
+    });
+    expect(screen.queryByTestId("nav-badge-leads")).not.toBeInTheDocument();
+
+    // Click "Диалоги" in sidebar -> clears both sidebar dialogs badge and bell count
+    fireEvent.click(screen.getByRole("button", { name: /Диалоги/ }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("nav-badge-dialogs")).not.toBeInTheDocument();
+      expect(screen.getByTestId("notifications-bell-badge")).toHaveTextContent("1");
+    });
+
+    // Reopen popover: only overdue tasks left; click "Прочитать все" -> 0 unread everywhere
+    fireEvent.click(screen.getByTestId("notifications-bell"));
+    expect(screen.getByTestId("notifications-popover")).not.toHaveTextContent("Новые заявки");
+    expect(screen.getByTestId("notifications-popover")).not.toHaveTextContent("Диалоги: нужен оператор");
+    fireEvent.click(screen.getByRole("button", { name: /Прочитать все/ }));
+
+    expect(screen.queryByTestId("notifications-bell-badge")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("nav-badge-tasks")).not.toBeInTheDocument();
+    expect(screen.getByTestId("notifications-popover")).toHaveTextContent("Новых уведомлений нет");
+    expect(popover).not.toBeInTheDocument();
+
+    // Simulate reload (F5) with same counts -> still 0 unread in bell and sidebar
+    unmount();
+    const reload1 = render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId("notifications-bell")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("notifications-bell-badge")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("nav-badge-leads")).not.toBeInTheDocument();
+
+    // Simulate reload when a brand new lead arrived (3 -> 4) -> both bell and sidebar badge show 1
+    reload1.unmount();
+    newLeadsCount = 4;
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId("notifications-bell-badge")).toHaveTextContent("1");
+      expect(screen.getByTestId("nav-badge-leads")).toHaveTextContent("1");
+    });
 
     vi.unstubAllGlobals();
   });

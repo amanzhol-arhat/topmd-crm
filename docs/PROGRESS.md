@@ -2,6 +2,41 @@
 
 > После завершения каждого тикета дописывайте короткую запись сверху: дата, тикет, что сделано и какие файлы затронуты (см. `AGENTS.md`).
 
+## 2026-12-06 — Пометка уведомлений как прочитанных в колокольчике и сайдбаре (`AppShell`)
+- **Frontend (`frontend/src/components/layout/AppShell.tsx`, `frontend/src/App.tsx`):**
+  - Добавлено единое состояние прочитанных уведомлений с сохранением в `localStorage` по `user.id` для колокольчика и красных бейджей сайдбара («Заявки», «Диалоги», «Задачи»): клик по пункту в сайдбаре, клик по уведомлению в колокольчике или кнопка **«Прочитать все»** синхронно сбрасывают непрочитанный счётчик и скрывают бейджи.
+  - Реализован флаг `badgesLoaded`, чтобы перезагрузка страницы (`F5`) не сбрасывала прочитанное состояние до загрузки счётчиков, а при появлении новых заявок/диалогов/задач бейджи в сайдбаре и колокольчике снова загорались на величину прироста.
+- **Тесты и проверка (`frontend/src/App.test.tsx`):**
+  - Добавлены тесты на синхронный сброс бейджей сайдбара и колокольчика по клику, «Прочитать все», сохранение после перезагрузки, повторное срабатывание при появлении новых событий и закрытие системного алерта для `topmd_support`.
+  - `make check` + `cd frontend && npm run build` — `0` ошибок.
+
+## 2026-12-06 — Удаление задач (`DELETE /api/tasks/{id}`) для `clinic_admin` и `topmd_team`
+- **SQL / sqlc (`backend/internal/db/queries/tasks.sql` → `backend/internal/db/sqlc/`):**
+  - Добавлен запрос `DeleteTaskInScopes` (`:execrows`) со строгой фильтрацией по `organization_id` и `scope = ANY(...)`.
+- **Backend (`backend/internal/service/tasks.go`, `backend/internal/http/tasks.go`, `backend/internal/http/router.go`):**
+  - Реализован `DELETE /api/tasks/{id}` (`204 No Content`): доступен строго ролям `clinic_admin` (`scope = 'clinic'` своей клиники) и `topmd_team` (`scope = 'internal'`); `clinic_operator` и `topmd_support` получают `403 Forbidden`, чужая клиника / чужой `scope` — `404 Not Found`.
+- **Frontend (`frontend/src/lib/api.ts`, `frontend/src/components/tasks/TasksPage.tsx`):**
+  - Добавлен клиентский метод `deleteTask` и кнопка удаления с модалкой подтверждения на экране «Задачи» (только для `clinic_admin` и `topmd_team`; у `clinic_operator` скрыта) с пересчётом счётчика просрочки и бейджа сайдбара.
+- **Тесты и документация:**
+  - `backend/internal/http/modules_test.go` — добавлена RBAC/изоляционная матрица и позитивные тесты удаления (`clinic_admin`, `topmd_team`, `403` для `clinic_operator`/`topmd_support`, `404` для чужой клиники и чужого `scope`).
+  - `frontend/src/components/tasks/TasksPage.test.tsx` — тесты на скрытие кнопки у `clinic_operator`, удаление с подтверждением у `clinic_admin` и `topmd_team`.
+  - Обновлён `docs/CONTRACTS.md` (раздел 2 и 2.6).
+  - `make check` + `cd frontend && npm run build` — `0` ошибок.
+
+## 2026-12-06 — CRM-13 (TOP-17): Свободный ввод тегов (Tag Input) в модалке создания/редактирования проекта
+- **Типы и API-клиент (`frontend/src/types/crm.ts`, `frontend/src/lib/api.ts`):**
+  - Добавлены типы `CreateProjectPayload`, `UpdateProjectPayload`, списки каналов `PROJECT_CHANNELS` и порядок статусов `PROJECT_STATE_ORDER`.
+  - Подключены клиентские методы `createProject` (`POST /api/projects`) и `updateProject` (`PATCH /api/projects/{id}`).
+- **Tag Input и модалка проекта (`frontend/src/components/projects/`):**
+  - `TagInput.tsx` (новый) — компонент свободного ввода тегов: добавление любого тега по `Enter` (без отправки формы) или запятой (`,`, включая вставку списка через запятую), удаление выбранных тегов кнопкой `×` и `Backspace`, быстрые чипсы-подсказки из существующих тегов ниже поля ввода (добавляются по клику), `trim`, защита от пустых строк и дублей (без учёта регистра), ограничения `12` тегов / `40` символов.
+  - `ProjectModal.tsx` (новый) — модалка создания и редактирования проекта внедрения для `topmd_team` с использованием `TagInput` и синхронизацией существующих тегов из списка проектов.
+  - `ProjectsPage.tsx` — добавлена кнопка `+ Проект` и кнопки редактирования карточек (только для `topmd_team`; для клиник скрыты), сбор уникальных существующих тегов для подсказок и обновление списка с сохранением сортировки по статусам.
+- **Тесты и проверка:**
+  - `frontend/src/components/projects/TagInput.test.tsx` (новый) — Vitest-тесты на добавление по `Enter`/запятой (включая вставку), выбор из чипсов-подсказок, удаление `×`, защиту от дублей/пустых строк (`trim`) и лимиты.
+  - `frontend/src/components/projects/ProjectsPage.test.tsx` — добавлены тесты на RBAC-видимость кнопок управления, создание (`POST /api/projects`) и редактирование (`PATCH /api/projects/{id}`) проекта с тегами.
+  - Схема БД и API-контракты не менялись (`POST`/`PATCH /api/projects` уже реализованы в CRM-9).
+  - `make check` — `0` ошибок (`sqlc generate && sqlc diff`, `check-tenancy.sh`, `check-no-raw-sql.sh`, `go test -race ./...`, `tsc --noEmit`, `vitest run` — 7 файлов, 32 теста) + `cd frontend && npm run build`.
+
 ## 2026-12-06 — CRM-12 (TOP-16): Строгий PII Masking в SSE и фильтрация уведомлений для `topmd_support`
 - **Backend (SSE и PII Masking, без изменений схемы БД):**
   - `backend/internal/service/contacts.go` — вынесен общий хелпер `MaskExternalChatID(channel)` (`<channel>:••••`).

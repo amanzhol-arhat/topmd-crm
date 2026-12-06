@@ -266,4 +266,107 @@ describe("TasksPage", () => {
     expect(screen.getByText("Раздел недоступен")).toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("hides delete buttons for clinic_operator", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/api/tasks") {
+          return jsonResponse({
+            items: [makeTask({ id: "t-1", title: "Задача оператора" })],
+          });
+        }
+        return jsonResponse({ items: [] });
+      }),
+    );
+
+    render(<TasksPage user={OPERATOR} />);
+    await screen.findByText("Задача оператора");
+    expect(
+      screen.queryByRole("button", { name: /Удалить задачу/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("allows clinic_admin to delete a clinic task with confirmation and updates overdue badge", async () => {
+    const ADMIN: UserProfile = {
+      ...OPERATOR,
+      id: "00000000-0000-4000-8000-000000000102",
+      email: "admin@rakhat.kz",
+      full_name: "Администратор (Рахат)",
+      role: "clinic_admin",
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/tasks/t-del" && init?.method === "DELETE") {
+        return { ok: true, status: 204, json: async () => null, text: async () => "" } as Response;
+      }
+      if (url === "/api/tasks") {
+        return jsonResponse({
+          items: [
+            makeTask({ id: "t-del", title: "Просроченная на удаление", due_at: iso(-2 * HOUR) }),
+            makeTask({ id: "t-keep", title: "Оставить задачу", due_at: iso(4 * HOUR) }),
+          ],
+        });
+      }
+      return jsonResponse({ items: [] });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const onOverdueSync = vi.fn();
+
+    render(<TasksPage user={ADMIN} onOverdueSync={onOverdueSync} />);
+    await screen.findByText("Просроченная на удаление");
+    expect(screen.getByTestId("tasks-overdue-count")).toHaveTextContent("1");
+    await waitFor(() => expect(onOverdueSync).toHaveBeenLastCalledWith(1));
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Удалить задачу «Просроченная на удаление»" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Удалить задачу?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Удалить" }));
+
+    await waitFor(() =>
+      expect(screen.queryByText("Просроченная на удаление")).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText("Оставить задачу")).toBeInTheDocument();
+    expect(screen.getByTestId("tasks-overdue-count")).toHaveTextContent("0");
+    await waitFor(() => expect(onOverdueSync).toHaveBeenLastCalledWith(0));
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/tasks/t-del",
+      expect.objectContaining({ method: "DELETE" }),
+    );
+  });
+
+  it("allows topmd_team to delete an internal task", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/tasks/i-del" && init?.method === "DELETE") {
+        return { ok: true, status: 204, json: async () => null, text: async () => "" } as Response;
+      }
+      if (url === "/api/tasks") {
+        return jsonResponse({
+          items: [makeTask({ id: "i-del", title: "Устаревшая внутренняя", scope: "internal" })],
+        });
+      }
+      return jsonResponse({ items: [] });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<TasksPage user={TEAM} />);
+    await screen.findByText("Устаревшая внутренняя");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Удалить задачу «Устаревшая внутренняя»" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Удалить задачу?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Удалить" }));
+
+    await waitFor(() =>
+      expect(screen.queryByText("Устаревшая внутренняя")).not.toBeInTheDocument(),
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/tasks/i-del",
+      expect.objectContaining({ method: "DELETE" }),
+    );
+  });
 });

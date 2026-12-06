@@ -73,6 +73,25 @@ func (q *Queries) DeleteTask(ctx context.Context, arg DeleteTaskParams) error {
 	return err
 }
 
+const deleteTaskInScopes = `-- name: DeleteTaskInScopes :execrows
+DELETE FROM tasks
+WHERE id = $1 AND organization_id = $2 AND scope = ANY($3::text[])
+`
+
+type DeleteTaskInScopesParams struct {
+	ID             pgtype.UUID `json:"id"`
+	OrganizationID string      `json:"organization_id"`
+	Scopes         []string    `json:"scopes"`
+}
+
+func (q *Queries) DeleteTaskInScopes(ctx context.Context, arg DeleteTaskInScopesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteTaskInScopes, arg.ID, arg.OrganizationID, arg.Scopes)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getTaskByID = `-- name: GetTaskByID :one
 SELECT id, organization_id, project_id, lead_id, scope, title, assignee_id, assignee_label, due_at, is_done, created_at
 FROM tasks

@@ -6,6 +6,7 @@ import type {
   ChannelFilter,
   CreateLeadPayload,
   CreateLeadResult,
+  CreateProjectPayload,
   CreateTaskPayload,
   DialogListResponse,
   DialogMessagesResponse,
@@ -22,6 +23,7 @@ import type {
   TakeoverDialogResult,
   TaskDTO,
   UpdateLeadPayload,
+  UpdateProjectPayload,
   UpdateTaskPayload,
   UserProfile,
 } from "@/types/crm";
@@ -286,9 +288,34 @@ export async function toggleTask(id: string): Promise<TaskDTO> {
   );
 }
 
+export async function deleteTask(id: string): Promise<void> {
+  await requestJSON<null>(`/api/tasks/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
 export async function listProjects(): Promise<ProjectDTO[]> {
   const data = await requestJSON<{ items: ProjectDTO[] }>("/api/projects");
   return data.items ?? [];
+}
+
+export async function createProject(
+  payload: CreateProjectPayload,
+): Promise<ProjectDTO> {
+  return requestJSON<ProjectDTO>("/api/projects", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateProject(
+  id: string,
+  payload: UpdateProjectPayload,
+): Promise<ProjectDTO> {
+  return requestJSON<ProjectDTO>(`/api/projects/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function fetchAnalyticsSummary(

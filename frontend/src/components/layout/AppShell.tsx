@@ -3,6 +3,7 @@ import {
   BarChart3,
   Bell,
   BookOpen,
+  CheckCheck,
   CheckSquare,
   FileText,
   FolderKanban,
@@ -15,7 +16,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatRoleLabel, getInitials } from "@/lib/format";
@@ -51,6 +52,7 @@ interface AppShellProps {
   activeSection: NavSectionId;
   onSelectSection: (section: NavSectionId) => void;
   badges: NavBadges;
+  badgesLoaded?: boolean;
   systemNotifications?: SystemNotification[];
   searchQuery: string;
   onSearchChange: (value: string) => void;
@@ -59,11 +61,77 @@ interface AppShellProps {
   children: ReactNode;
 }
 
+interface NotificationReadState {
+  newLeads: number;
+  needOperatorDialogs: number;
+  overdueTasks: number;
+  readSystemIds: string[];
+}
+
+const EMPTY_READ_STATE: NotificationReadState = {
+  newLeads: 0,
+  needOperatorDialogs: 0,
+  overdueTasks: 0,
+  readSystemIds: [],
+};
+
+function readStorageKey(userId: string): string {
+  return `topmd_notif_read:${userId}`;
+}
+
+function getBrowserStorage(): Storage | null {
+  try {
+    const s = window.localStorage;
+    if (s && typeof s.getItem === "function" && typeof s.setItem === "function") {
+      return s;
+    }
+  } catch {
+    // Restricted storage mode.
+  }
+  return null;
+}
+
+function loadNotificationReadState(userId: string): NotificationReadState {
+  try {
+    const storage = getBrowserStorage();
+    if (!storage) return EMPTY_READ_STATE;
+    const raw = storage.getItem(readStorageKey(userId));
+    if (!raw) return EMPTY_READ_STATE;
+    const parsed = JSON.parse(raw) as Partial<NotificationReadState>;
+    return {
+      newLeads: typeof parsed.newLeads === "number" && parsed.newLeads >= 0 ? parsed.newLeads : 0,
+      needOperatorDialogs:
+        typeof parsed.needOperatorDialogs === "number" && parsed.needOperatorDialogs >= 0
+          ? parsed.needOperatorDialogs
+          : 0,
+      overdueTasks:
+        typeof parsed.overdueTasks === "number" && parsed.overdueTasks >= 0
+          ? parsed.overdueTasks
+          : 0,
+      readSystemIds: Array.isArray(parsed.readSystemIds)
+        ? parsed.readSystemIds.filter((v): v is string => typeof v === "string")
+        : [],
+    };
+  } catch {
+    return EMPTY_READ_STATE;
+  }
+}
+
+function saveNotificationReadState(userId: string, state: NotificationReadState): void {
+  try {
+    const storage = getBrowserStorage();
+    storage?.setItem(readStorageKey(userId), JSON.stringify(state));
+  } catch {
+    // Ignore storage quota or restricted mode errors.
+  }
+}
+
 export function AppShell({
   user,
   activeSection,
   onSelectSection,
   badges,
+  badgesLoaded = true,
   systemNotifications = [],
   searchQuery,
   onSearchChange,
@@ -72,7 +140,50 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const [notifOpen, setNotifOpen] = useState(false);
+  const [readState, setReadState] = useState<NotificationReadState>(() =>
+    loadNotificationReadState(user.id),
+  );
   const notifRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setReadState(loadNotificationReadState(user.id));
+  }, [user.id]);
+
+  // Clamp acknowledged counts downward when open items decrease, and prune resolved system alerts,
+  // so newly arriving items later appear as unread again.
+  useEffect(() => {
+    if (!badgesLoaded) return;
+    setReadState((prev) => {
+      const activeSysIds = new Set(systemNotifications.map((s) => s.id));
+      const nextNewLeads = Math.min(prev.newLeads, badges.newLeads);
+      const nextDialogs = Math.min(prev.needOperatorDialogs, badges.needOperatorDialogs);
+      const nextTasks = Math.min(prev.overdueTasks, badges.overdueTasks);
+      const nextSysIds = prev.readSystemIds.filter((id) => activeSysIds.has(id));
+      if (
+        nextNewLeads === prev.newLeads &&
+        nextDialogs === prev.needOperatorDialogs &&
+        nextTasks === prev.overdueTasks &&
+        nextSysIds.length === prev.readSystemIds.length
+      ) {
+        return prev;
+      }
+      const next: NotificationReadState = {
+        newLeads: nextNewLeads,
+        needOperatorDialogs: nextDialogs,
+        overdueTasks: nextTasks,
+        readSystemIds: nextSysIds,
+      };
+      saveNotificationReadState(user.id, next);
+      return next;
+    });
+  }, [
+    user.id,
+    badgesLoaded,
+    badges.newLeads,
+    badges.needOperatorDialogs,
+    badges.overdueTasks,
+    systemNotifications,
+  ]);
 
   useEffect(() => {
     if (!notifOpen) return;
@@ -88,25 +199,80 @@ export function AppShell({
   const v1Items = NAV_ITEMS.filter((item) => item.phase === "v1");
   const v2Items = NAV_ITEMS.filter((item) => item.phase === "v2");
 
+  const isSupport = user.role === "topmd_support";
+  const unreadNewLeads = isSupport ? 0 : Math.max(0, badges.newLeads - readState.newLeads);
+  const unreadDialogs = isSupport
+    ? 0
+    : Math.max(0, badges.needOperatorDialogs - readState.needOperatorDialogs);
+  const unreadOverdueTasks = isSupport
+    ? 0
+    : Math.max(0, badges.overdueTasks - readState.overdueTasks);
+
   const getBadgeCount = (id: NavSectionId): number => {
     switch (id) {
       case "leads":
-        return badges.newLeads;
+        return unreadNewLeads;
       case "dialogs":
-        return badges.needOperatorDialogs;
+        return unreadDialogs;
       case "tasks":
-        return badges.overdueTasks;
+        return unreadOverdueTasks;
       default:
         return 0;
     }
   };
 
-  const isSupport = user.role === "topmd_support";
-  const clinicNotificationsCount = isSupport
-    ? 0
-    : badges.newLeads + badges.needOperatorDialogs + badges.overdueTasks;
+  const unreadSystemNotifications = useMemo(() => {
+    const readSet = new Set(readState.readSystemIds);
+    return systemNotifications.filter((item) => !readSet.has(item.id));
+  }, [systemNotifications, readState.readSystemIds]);
+
+  const clinicNotificationsCount =
+    unreadNewLeads + unreadDialogs + unreadOverdueTasks;
   const totalNotifications =
-    systemNotifications.length + clinicNotificationsCount;
+    unreadSystemNotifications.length + clinicNotificationsCount;
+
+  const updateReadState = (updater: (prev: NotificationReadState) => NotificationReadState) => {
+    setReadState((prev) => {
+      const next = updater(prev);
+      saveNotificationReadState(user.id, next);
+      return next;
+    });
+  };
+
+  const markCategoryRead = (key: "newLeads" | "needOperatorDialogs" | "overdueTasks") => {
+    updateReadState((prev) => ({
+      ...prev,
+      [key]: Math.max(prev[key], badges[key]),
+    }));
+  };
+
+  const handleSelectNavSection = (id: NavSectionId) => {
+    if (!isSupport) {
+      if (id === "leads") markCategoryRead("newLeads");
+      else if (id === "dialogs") markCategoryRead("needOperatorDialogs");
+      else if (id === "tasks") markCategoryRead("overdueTasks");
+    }
+    onSelectSection(id);
+  };
+
+  const markSystemNotificationRead = (id: string) => {
+    updateReadState((prev) =>
+      prev.readSystemIds.includes(id)
+        ? prev
+        : { ...prev, readSystemIds: [...prev.readSystemIds, id] },
+    );
+  };
+
+  const markAllNotificationsRead = () => {
+    updateReadState((prev) => ({
+      newLeads: isSupport ? prev.newLeads : badges.newLeads,
+      needOperatorDialogs: isSupport ? prev.needOperatorDialogs : badges.needOperatorDialogs,
+      overdueTasks: isSupport ? prev.overdueTasks : badges.overdueTasks,
+      readSystemIds: Array.from(
+        new Set([...prev.readSystemIds, ...systemNotifications.map((s) => s.id)]),
+      ),
+    }));
+  };
 
   return (
     <div className="flex h-screen overflow-hidden bg-[#EEF2F6] text-[#1B2733]">
@@ -142,7 +308,7 @@ export function AppShell({
                 <li key={item.id}>
                   <button
                     type="button"
-                    onClick={() => onSelectSection(item.id)}
+                    onClick={() => handleSelectNavSection(item.id)}
                     aria-current={isActive ? "page" : undefined}
                     className={cn(
                       "flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-[13.5px] transition-colors cursor-pointer",
@@ -181,7 +347,7 @@ export function AppShell({
                 <li key={item.id}>
                   <button
                     type="button"
-                    onClick={() => onSelectSection(item.id)}
+                    onClick={() => handleSelectNavSection(item.id)}
                     aria-current={isActive ? "page" : undefined}
                     className={cn(
                       "flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-[13.5px] transition-colors cursor-pointer",
@@ -290,20 +456,31 @@ export function AppShell({
                   data-testid="notifications-popover"
                   className="absolute right-0 z-40 mt-2 w-72 rounded-lg border border-[#DCE3EA] bg-white p-3 shadow-lg"
                 >
-                  <div className="mb-2 flex items-center justify-between border-b border-[#E6EBF0] pb-2">
+                  <div className="mb-2 flex items-center justify-between gap-2 border-b border-[#E6EBF0] pb-2">
                     <span className="text-xs font-semibold text-[#1B2733]">
                       {isSupport ? "Системные уведомления" : "Уведомления"}
                     </span>
-                    <span className="text-[11px] text-[#5A6876]">
-                      Всего: {totalNotifications}
-                    </span>
+                    {totalNotifications > 0 ? (
+                      <button
+                        type="button"
+                        onClick={markAllNotificationsRead}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1769C2] hover:underline cursor-pointer"
+                      >
+                        <CheckCheck className="h-3 w-3" />
+                        Прочитать все
+                      </button>
+                    ) : (
+                      <span className="text-[11px] text-[#5A6876]">
+                        Всего: 0
+                      </span>
+                    )}
                   </div>
                   {totalNotifications === 0 ? (
                     <div className="py-3 text-center text-xs text-[#5A6876]">
                       <div>
                         {isSupport
                           ? "Системных уведомлений нет"
-                          : "Срочных уведомлений нет"}
+                          : "Новых уведомлений нет"}
                       </div>
                       {isSupport && (
                         <div className="mt-1 text-[11px] text-[#5A6876]/80">
@@ -313,11 +490,14 @@ export function AppShell({
                     </div>
                   ) : (
                     <div className="space-y-1.5">
-                      {systemNotifications.map((item) => (
-                        <div
+                      {unreadSystemNotifications.map((item) => (
+                        <button
                           key={item.id}
+                          type="button"
                           data-testid="system-notification-item"
-                          className="flex items-start gap-2 rounded-md border border-[#F5C2C2] bg-[#FEECEC] px-2.5 py-2 text-left text-xs"
+                          onClick={() => markSystemNotificationRead(item.id)}
+                          title="Отметить как прочитанное"
+                          className="flex w-full items-start gap-2 rounded-md border border-[#F5C2C2] bg-[#FEECEC] px-2.5 py-2 text-left text-xs transition-colors hover:bg-[#FCDADA] cursor-pointer"
                         >
                           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#B42323]" />
                           <div className="min-w-0 flex-1">
@@ -330,54 +510,71 @@ export function AppShell({
                               </div>
                             )}
                           </div>
-                        </div>
+                        </button>
                       ))}
-                      {!isSupport && badges.newLeads > 0 && (
+                      {!isSupport && unreadNewLeads > 0 && (
                         <button
                           type="button"
                           onClick={() => {
+                            markCategoryRead("newLeads");
                             onSelectSection("leads");
                             setNotifOpen(false);
                           }}
                           className="flex w-full items-center justify-between rounded-md bg-[#F8FAFC] px-2.5 py-2 text-left text-xs hover:bg-[#EEF2F6] cursor-pointer"
                         >
-                          <span className="text-[#1B2733]">Новые заявки</span>
+                          <span className="flex items-center gap-2 text-[#1B2733]">
+                            <span
+                              aria-hidden="true"
+                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#1769C2]"
+                            />
+                            Новые заявки
+                          </span>
                           <span className="rounded-full bg-[#D93636] px-2 py-0.5 text-[11px] font-semibold text-white">
-                            {badges.newLeads}
+                            {unreadNewLeads}
                           </span>
                         </button>
                       )}
-                      {!isSupport && badges.needOperatorDialogs > 0 && (
+                      {!isSupport && unreadDialogs > 0 && (
                         <button
                           type="button"
                           onClick={() => {
+                            markCategoryRead("needOperatorDialogs");
                             onSelectSection("dialogs");
                             setNotifOpen(false);
                           }}
                           className="flex w-full items-center justify-between rounded-md bg-[#F8FAFC] px-2.5 py-2 text-left text-xs hover:bg-[#EEF2F6] cursor-pointer"
                         >
-                          <span className="text-[#1B2733]">
+                          <span className="flex items-center gap-2 text-[#1B2733]">
+                            <span
+                              aria-hidden="true"
+                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#1769C2]"
+                            />
                             Диалоги: нужен оператор
                           </span>
                           <span className="rounded-full bg-[#D93636] px-2 py-0.5 text-[11px] font-semibold text-white">
-                            {badges.needOperatorDialogs}
+                            {unreadDialogs}
                           </span>
                         </button>
                       )}
-                      {!isSupport && badges.overdueTasks > 0 && (
+                      {!isSupport && unreadOverdueTasks > 0 && (
                         <button
                           type="button"
                           onClick={() => {
+                            markCategoryRead("overdueTasks");
                             onSelectSection("tasks");
                             setNotifOpen(false);
                           }}
                           className="flex w-full items-center justify-between rounded-md bg-[#F8FAFC] px-2.5 py-2 text-left text-xs hover:bg-[#EEF2F6] cursor-pointer"
                         >
-                          <span className="text-[#1B2733]">
+                          <span className="flex items-center gap-2 text-[#1B2733]">
+                            <span
+                              aria-hidden="true"
+                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#1769C2]"
+                            />
                             Просроченные задачи
                           </span>
                           <span className="rounded-full bg-[#D93636] px-2 py-0.5 text-[11px] font-semibold text-white">
-                            {badges.overdueTasks}
+                            {unreadOverdueTasks}
                           </span>
                         </button>
                       )}

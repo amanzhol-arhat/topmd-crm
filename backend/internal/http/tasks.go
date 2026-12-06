@@ -202,6 +202,26 @@ func (h *taskHandler) Toggle(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, item)
 }
 
+func (h *taskHandler) Delete(w http.ResponseWriter, r *http.Request) {
+	principal, ok := service.PrincipalFromContext(r.Context())
+	if !ok || h.svc == nil {
+		writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "unauthorized"})
+		return
+	}
+
+	taskID, err := service.ParseUUID(chi.URLParam(r, "id"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+
+	if err := h.svc.DeleteTask(r.Context(), principal, taskID, requestedOrgForTeam(r, principal)); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // parseTaskDueAt accepts RFC 3339 timestamps (`2026-12-06T10:00:00+05:00`).
 func parseTaskDueAt(raw string) (time.Time, error) {
 	t, err := time.Parse(time.RFC3339, strings.TrimSpace(raw))

@@ -101,3 +101,7 @@ UPDATE tasks
 SET is_done = NOT is_done
 WHERE id = sqlc.arg(id) AND organization_id = sqlc.arg(organization_id) AND scope = ANY(sqlc.arg(scopes)::text[])
 RETURNING id, organization_id, project_id, lead_id, scope, title, assignee_id, assignee_label, due_at, is_done, created_at;
+
+-- name: DeleteTaskInScopes :execrows
+DELETE FROM tasks
+WHERE id = sqlc.arg(id) AND organization_id = sqlc.arg(organization_id) AND scope = ANY(sqlc.arg(scopes)::text[]);
