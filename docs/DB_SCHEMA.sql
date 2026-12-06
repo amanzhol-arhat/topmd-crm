@@ -64,6 +64,18 @@ CREATE TABLE contacts (
     UNIQUE (organization_id, ig_username)
 );
 
+-- 4.1. История исправлений карточки пациента (CRM-17, миграция 20261206150000_contact_events.sql)
+CREATE TABLE contact_events (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id TEXT NOT NULL REFERENCES organizations(id),
+    contact_id      UUID NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+    actor_id        UUID REFERENCES users(id),
+    kind            TEXT NOT NULL, -- 'contact.update'
+    changes         JSONB NOT NULL DEFAULT '[]', -- [{"field": "display_name", "from": "...", "to": "..."}]
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_contact_events_contact ON contact_events (organization_id, contact_id, created_at DESC);
+
 -- 5. Заявки (Канбан + Список)
 CREATE TABLE leads (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -82,10 +94,14 @@ CREATE TABLE leads (
     external_ref    TEXT, -- ID записи в 1С / idempotencyKey
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- CRM-19 (миграция 20261206170000_lead_callback_refusal.sql):
+    callback_at     TIMESTAMPTZ, -- «Перезвонить в…»; хранится только в этапе 'cb', при выходе из него обнуляется
+    refusal_reason  TEXT CHECK (refusal_reason IN ('spam', 'duplicate', 'changed_mind', 'other')), -- только в этапе 'ref'
     UNIQUE (organization_id, code)
 );
 CREATE INDEX idx_leads_org_status ON leads (organization_id, status, created_at DESC);
 CREATE INDEX idx_leads_dedup ON leads (organization_id, contact_id, created_at DESC);
+CREATE INDEX idx_leads_org_assignee ON leads (organization_id, assignee_id, status); -- CRM-19: фильтры «Мои» / «Ответственный»
 
 -- 6. Таймлайн событий заявки
 CREATE TABLE lead_events (
@@ -114,6 +130,7 @@ CREATE TABLE dialogs (
     UNIQUE (organization_id, channel, external_chat_id)
 );
 CREATE INDEX idx_dialogs_org_last_msg ON dialogs (organization_id, last_message_at DESC);
+CREATE INDEX idx_dialogs_contact ON dialogs (organization_id, contact_id, last_message_at DESC); -- CRM-17: диалоги в карточке пациента
 
 CREATE TABLE messages (
     id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -146,7 +163,7 @@ CREATE TABLE audit_logs (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     organization_id TEXT NOT NULL REFERENCES organizations(id),
     user_id         UUID NOT NULL REFERENCES users(id),
-    action          TEXT NOT NULL, -- 'pii.reveal_phone', 'pii.listen_audio', 'lead.book_1c'
+    action          TEXT NOT NULL, -- 'pii.reveal_phone', 'pii.listen_audio', 'lead.book_1c', 'contact.update'
     entity_type     TEXT NOT NULL,
     entity_id       TEXT NOT NULL,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()

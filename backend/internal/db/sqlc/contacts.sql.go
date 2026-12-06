@@ -49,6 +49,43 @@ func (q *Queries) CreateContact(ctx context.Context, arg CreateContactParams) (C
 	return i, err
 }
 
+const createContactEvent = `-- name: CreateContactEvent :one
+INSERT INTO contact_events (organization_id, contact_id, actor_id, kind, changes)
+SELECT c.organization_id, c.id, $1, $2, $3
+FROM contacts c
+WHERE c.id = $4 AND c.organization_id = $5
+RETURNING id, organization_id, contact_id, actor_id, kind, changes, created_at
+`
+
+type CreateContactEventParams struct {
+	ActorID        pgtype.UUID `json:"actor_id"`
+	Kind           string      `json:"kind"`
+	Changes        []byte      `json:"changes"`
+	ContactID      pgtype.UUID `json:"contact_id"`
+	OrganizationID string      `json:"organization_id"`
+}
+
+func (q *Queries) CreateContactEvent(ctx context.Context, arg CreateContactEventParams) (ContactEvent, error) {
+	row := q.db.QueryRow(ctx, createContactEvent,
+		arg.ActorID,
+		arg.Kind,
+		arg.Changes,
+		arg.ContactID,
+		arg.OrganizationID,
+	)
+	var i ContactEvent
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.ContactID,
+		&i.ActorID,
+		&i.Kind,
+		&i.Changes,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const deleteContact = `-- name: DeleteContact :exec
 DELETE FROM contacts
 WHERE id = $1 AND organization_id = $2
@@ -77,6 +114,34 @@ type GetContactByIDParams struct {
 
 func (q *Queries) GetContactByID(ctx context.Context, arg GetContactByIDParams) (Contact, error) {
 	row := q.db.QueryRow(ctx, getContactByID, arg.ID, arg.OrganizationID)
+	var i Contact
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.DisplayName,
+		&i.Phone,
+		&i.IgUsername,
+		&i.Language,
+		&i.LastFilial,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getContactByIDForUpdate = `-- name: GetContactByIDForUpdate :one
+SELECT id, organization_id, display_name, phone, ig_username, language, last_filial, created_at
+FROM contacts
+WHERE id = $1 AND organization_id = $2
+FOR UPDATE
+`
+
+type GetContactByIDForUpdateParams struct {
+	ID             pgtype.UUID `json:"id"`
+	OrganizationID string      `json:"organization_id"`
+}
+
+func (q *Queries) GetContactByIDForUpdate(ctx context.Context, arg GetContactByIDForUpdateParams) (Contact, error) {
+	row := q.db.QueryRow(ctx, getContactByIDForUpdate, arg.ID, arg.OrganizationID)
 	var i Contact
 	err := row.Scan(
 		&i.ID,
@@ -145,6 +210,96 @@ func (q *Queries) GetContactByPhone(ctx context.Context, arg GetContactByPhonePa
 	return i, err
 }
 
+const listContactEventsByContact = `-- name: ListContactEventsByContact :many
+SELECT ce.id, ce.organization_id, ce.contact_id, ce.actor_id, ce.kind, ce.changes, ce.created_at,
+       COALESCE(u.full_name, '')::text AS actor_name
+FROM contact_events ce
+LEFT JOIN users u ON u.id = ce.actor_id AND u.organization_id = ce.organization_id
+WHERE ce.organization_id = $1 AND ce.contact_id = $2
+ORDER BY ce.created_at DESC
+`
+
+type ListContactEventsByContactParams struct {
+	OrganizationID string      `json:"organization_id"`
+	ContactID      pgtype.UUID `json:"contact_id"`
+}
+
+type ListContactEventsByContactRow struct {
+	ID             pgtype.UUID        `json:"id"`
+	OrganizationID string             `json:"organization_id"`
+	ContactID      pgtype.UUID        `json:"contact_id"`
+	ActorID        pgtype.UUID        `json:"actor_id"`
+	Kind           string             `json:"kind"`
+	Changes        []byte             `json:"changes"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	ActorName      string             `json:"actor_name"`
+}
+
+func (q *Queries) ListContactEventsByContact(ctx context.Context, arg ListContactEventsByContactParams) ([]ListContactEventsByContactRow, error) {
+	rows, err := q.db.Query(ctx, listContactEventsByContact, arg.OrganizationID, arg.ContactID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListContactEventsByContactRow{}
+	for rows.Next() {
+		var i ListContactEventsByContactRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrganizationID,
+			&i.ContactID,
+			&i.ActorID,
+			&i.Kind,
+			&i.Changes,
+			&i.CreatedAt,
+			&i.ActorName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listContactPreviousNamesByOrg = `-- name: ListContactPreviousNamesByOrg :many
+SELECT DISTINCT ce.contact_id, (ch.value->>'from')::text AS previous_name
+FROM contact_events ce
+CROSS JOIN LATERAL jsonb_array_elements(ce.changes) AS ch(value)
+WHERE ce.organization_id = $1
+  AND ch.value->>'field' = 'display_name'
+  AND COALESCE(ch.value->>'from', '') <> ''
+`
+
+type ListContactPreviousNamesByOrgRow struct {
+	ContactID    pgtype.UUID `json:"contact_id"`
+	PreviousName string      `json:"previous_name"`
+}
+
+// Прежние имена пациентов из истории исправлений: для topmd_support они маскируются в старых текстах
+// (таймлайн, ИИ-сводка, сообщения), записанных до исправления имени.
+func (q *Queries) ListContactPreviousNamesByOrg(ctx context.Context, organizationID string) ([]ListContactPreviousNamesByOrgRow, error) {
+	rows, err := q.db.Query(ctx, listContactPreviousNamesByOrg, organizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListContactPreviousNamesByOrgRow{}
+	for rows.Next() {
+		var i ListContactPreviousNamesByOrgRow
+		if err := rows.Scan(&i.ContactID, &i.PreviousName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listContactsByOrg = `-- name: ListContactsByOrg :many
 SELECT id, organization_id, display_name, phone, ig_username, language, last_filial, created_at
 FROM contacts
@@ -170,6 +325,259 @@ func (q *Queries) ListContactsByOrg(ctx context.Context, organizationID string) 
 			&i.Language,
 			&i.LastFilial,
 			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listContactsWithStatsFiltered = `-- name: ListContactsWithStatsFiltered :many
+SELECT c.id, c.organization_id, c.display_name, c.phone, c.ig_username, c.language, c.last_filial, c.created_at,
+       COALESCE(ls.leads_count, 0)::integer AS leads_count,
+       ls.last_lead_at::timestamptz AS last_lead_at
+FROM contacts c
+LEFT JOIN LATERAL (
+    SELECT COUNT(*) AS leads_count, MAX(l.created_at) AS last_lead_at
+    FROM leads l
+    WHERE l.organization_id = c.organization_id AND l.contact_id = c.id
+) ls ON true
+WHERE c.organization_id = $1
+  AND (
+      $2::text = ''
+      OR COALESCE(c.last_filial, '') ILIKE '%' || $2::text || '%'
+      OR (
+          $3::boolean
+          AND (
+              c.display_name ILIKE '%' || $2::text || '%'
+              OR COALESCE(c.phone, '') ILIKE '%' || $2::text || '%'
+              OR COALESCE(c.ig_username, '') ILIKE '%' || $2::text || '%'
+              OR (
+                  $4::text <> ''
+                  AND regexp_replace(COALESCE(c.phone, ''), '[^0-9]', '', 'g') LIKE '%' || $4::text || '%'
+              )
+          )
+      )
+  )
+ORDER BY COALESCE(ls.last_lead_at, c.created_at) DESC, c.created_at DESC
+`
+
+type ListContactsWithStatsFilteredParams struct {
+	OrganizationID string `json:"organization_id"`
+	Query          string `json:"query"`
+	SearchPii      bool   `json:"search_pii"`
+	PhoneDigits    string `json:"phone_digits"`
+}
+
+type ListContactsWithStatsFilteredRow struct {
+	ID             pgtype.UUID        `json:"id"`
+	OrganizationID string             `json:"organization_id"`
+	DisplayName    string             `json:"display_name"`
+	Phone          *string            `json:"phone"`
+	IgUsername     *string            `json:"ig_username"`
+	Language       string             `json:"language"`
+	LastFilial     *string            `json:"last_filial"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	LeadsCount     int32              `json:"leads_count"`
+	LastLeadAt     pgtype.Timestamptz `json:"last_lead_at"`
+}
+
+// Список пациентов клиники с поиском. ПДн (имя, телефон, Instagram) ищутся только при search_pii = true;
+// phone_digits — запрос, приведённый к цифрам (8 701 555-01-34 → 77015550134), сравнивается с цифрами телефона.
+func (q *Queries) ListContactsWithStatsFiltered(ctx context.Context, arg ListContactsWithStatsFilteredParams) ([]ListContactsWithStatsFilteredRow, error) {
+	rows, err := q.db.Query(ctx, listContactsWithStatsFiltered,
+		arg.OrganizationID,
+		arg.Query,
+		arg.SearchPii,
+		arg.PhoneDigits,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListContactsWithStatsFilteredRow{}
+	for rows.Next() {
+		var i ListContactsWithStatsFilteredRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrganizationID,
+			&i.DisplayName,
+			&i.Phone,
+			&i.IgUsername,
+			&i.Language,
+			&i.LastFilial,
+			&i.CreatedAt,
+			&i.LeadsCount,
+			&i.LastLeadAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDialogsByContact = `-- name: ListDialogsByContact :many
+SELECT d.id, d.organization_id, d.contact_id, d.lead_id, d.channel, d.state, d.last_message, d.last_message_at,
+       l.code AS lead_code
+FROM dialogs d
+LEFT JOIN leads l ON l.id = d.lead_id AND l.organization_id = d.organization_id
+WHERE d.organization_id = $1 AND d.contact_id = $2
+ORDER BY d.last_message_at DESC
+`
+
+type ListDialogsByContactParams struct {
+	OrganizationID string      `json:"organization_id"`
+	ContactID      pgtype.UUID `json:"contact_id"`
+}
+
+type ListDialogsByContactRow struct {
+	ID             pgtype.UUID        `json:"id"`
+	OrganizationID string             `json:"organization_id"`
+	ContactID      pgtype.UUID        `json:"contact_id"`
+	LeadID         pgtype.UUID        `json:"lead_id"`
+	Channel        string             `json:"channel"`
+	State          string             `json:"state"`
+	LastMessage    string             `json:"last_message"`
+	LastMessageAt  pgtype.Timestamptz `json:"last_message_at"`
+	LeadCode       *string            `json:"lead_code"`
+}
+
+func (q *Queries) ListDialogsByContact(ctx context.Context, arg ListDialogsByContactParams) ([]ListDialogsByContactRow, error) {
+	rows, err := q.db.Query(ctx, listDialogsByContact, arg.OrganizationID, arg.ContactID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDialogsByContactRow{}
+	for rows.Next() {
+		var i ListDialogsByContactRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrganizationID,
+			&i.ContactID,
+			&i.LeadID,
+			&i.Channel,
+			&i.State,
+			&i.LastMessage,
+			&i.LastMessageAt,
+			&i.LeadCode,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLeadEventsByContactAndActions = `-- name: ListLeadEventsByContactAndActions :many
+SELECT le.id, le.lead_id, l.code AS lead_code, le.actor_type, le.kind, le.body, le.metadata, le.created_at
+FROM lead_events le
+JOIN leads l ON l.id = le.lead_id
+WHERE l.organization_id = $1
+  AND l.contact_id = $2
+  AND le.metadata->>'action' = ANY($3::text[])
+ORDER BY le.created_at DESC
+`
+
+type ListLeadEventsByContactAndActionsParams struct {
+	OrganizationID string      `json:"organization_id"`
+	ContactID      pgtype.UUID `json:"contact_id"`
+	Actions        []string    `json:"actions"`
+}
+
+type ListLeadEventsByContactAndActionsRow struct {
+	ID        pgtype.UUID        `json:"id"`
+	LeadID    pgtype.UUID        `json:"lead_id"`
+	LeadCode  string             `json:"lead_code"`
+	ActorType string             `json:"actor_type"`
+	Kind      string             `json:"kind"`
+	Body      string             `json:"body"`
+	Metadata  []byte             `json:"metadata"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+// События записи / отмены / переноса в 1С по всем заявкам пациента (metadata.action = 'lead.book_1c' и т.д.).
+func (q *Queries) ListLeadEventsByContactAndActions(ctx context.Context, arg ListLeadEventsByContactAndActionsParams) ([]ListLeadEventsByContactAndActionsRow, error) {
+	rows, err := q.db.Query(ctx, listLeadEventsByContactAndActions, arg.OrganizationID, arg.ContactID, arg.Actions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListLeadEventsByContactAndActionsRow{}
+	for rows.Next() {
+		var i ListLeadEventsByContactAndActionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.LeadID,
+			&i.LeadCode,
+			&i.ActorType,
+			&i.Kind,
+			&i.Body,
+			&i.Metadata,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLeadsByContact = `-- name: ListLeadsByContact :many
+SELECT id, code, organization_id, project_id, contact_id, channel, lead_type, status,
+       need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at, callback_at, refusal_reason
+FROM leads
+WHERE organization_id = $1 AND contact_id = $2
+ORDER BY created_at DESC
+`
+
+type ListLeadsByContactParams struct {
+	OrganizationID string      `json:"organization_id"`
+	ContactID      pgtype.UUID `json:"contact_id"`
+}
+
+func (q *Queries) ListLeadsByContact(ctx context.Context, arg ListLeadsByContactParams) ([]Lead, error) {
+	rows, err := q.db.Query(ctx, listLeadsByContact, arg.OrganizationID, arg.ContactID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Lead{}
+	for rows.Next() {
+		var i Lead
+		if err := rows.Scan(
+			&i.ID,
+			&i.Code,
+			&i.OrganizationID,
+			&i.ProjectID,
+			&i.ContactID,
+			&i.Channel,
+			&i.LeadType,
+			&i.Status,
+			&i.Need,
+			&i.AiSummary,
+			&i.AmountKzt,
+			&i.AssigneeID,
+			&i.AssigneeLabel,
+			&i.ExternalRef,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CallbackAt,
+			&i.RefusalReason,
 		); err != nil {
 			return nil, err
 		}

@@ -8,7 +8,7 @@ if [ ! -d "$QUERIES_DIR" ]; then
 fi
 
 # Доменные таблицы, требующие organization_id в каждом запросе (если нет маркера -- tenancy:global)
-TABLES="contacts|leads|dialogs|tasks|projects|kb_items|documents|automation_rules|audit_logs"
+TABLES="contacts|contact_events|leads|dialogs|tasks|projects|kb_items|documents|automation_rules|audit_logs"
 FAILED=0
 
 while IFS= read -r file; do

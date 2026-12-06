@@ -31,6 +31,8 @@ type fakeLeadStore struct {
 	events  map[string][]sqlc.LeadEvent
 	leadSeq int
 	now     time.Time
+	// dialogs backs CRM-19 «Создать заявку» from a dialog.
+	dialogs map[string]sqlc.Dialog
 }
 
 func newFakeLeadStore(t *testing.T) *fakeLeadStore {
@@ -43,6 +45,7 @@ func newFakeLeadStore(t *testing.T) *fakeLeadStore {
 		leads:             make(map[string]sqlc.Lead),
 		events:            make(map[string][]sqlc.LeadEvent),
 		now:               now,
+		dialogs:           make(map[string]sqlc.Dialog),
 	}
 
 	addLead := func(id, code, orgID, contactID, channel, leadType, status, need, summary string, amount int32, age time.Duration) {
@@ -227,6 +230,8 @@ func (s *fakeLeadStore) GetLeadWithContactByID(_ context.Context, arg sqlc.GetLe
 		ExternalRef:        l.ExternalRef,
 		CreatedAt:          l.CreatedAt,
 		UpdatedAt:          l.UpdatedAt,
+		CallbackAt:         l.CallbackAt,
+		RefusalReason:      l.RefusalReason,
 		ContactDisplayName: c.DisplayName,
 		ContactPhone:       c.Phone,
 		ContactIgUsername:  c.IgUsername,
@@ -253,6 +258,17 @@ func (s *fakeLeadStore) ListLeadsWithContactFiltered(_ context.Context, arg sqlc
 		}
 		if arg.Status != "" && l.Status != arg.Status {
 			continue
+		}
+		switch arg.AssigneeFilter {
+		case "":
+		case "none":
+			if l.AssigneeID.Valid {
+				continue
+			}
+		default:
+			if !l.AssigneeID.Valid || service.FormatUUID(l.AssigneeID) != arg.AssigneeFilter {
+				continue
+			}
 		}
 		c, ok := s.contacts[service.FormatUUID(l.ContactID)]
 		if !ok {
@@ -296,6 +312,8 @@ func (s *fakeLeadStore) ListLeadsWithContactFiltered(_ context.Context, arg sqlc
 			ExternalRef:        l.ExternalRef,
 			CreatedAt:          l.CreatedAt,
 			UpdatedAt:          l.UpdatedAt,
+			CallbackAt:         l.CallbackAt,
+			RefusalReason:      l.RefusalReason,
 			ContactDisplayName: c.DisplayName,
 			ContactPhone:       c.Phone,
 			ContactIgUsername:  c.IgUsername,
@@ -402,6 +420,13 @@ func (s *fakeLeadStore) UpdateLead(_ context.Context, arg sqlc.UpdateLeadParams)
 	l.AssigneeLabel = arg.AssigneeLabel
 	l.ExternalRef = arg.ExternalRef
 	l.UpdatedAt = pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true}
+	// Mirrors UpdateLead SQL (CRM-19): callback only in «cb», refusal reason only in «ref».
+	if l.Status != "cb" {
+		l.CallbackAt = pgtype.Timestamptz{}
+	}
+	if l.Status != "ref" {
+		l.RefusalReason = nil
+	}
 	s.leads[key] = l
 	return l, nil
 }
@@ -420,7 +445,7 @@ func (s *fakeLeadStore) TouchLeadUpdatedAt(_ context.Context, arg sqlc.TouchLead
 	return l, nil
 }
 
-func (s *fakeLeadStore) ListLeadEventsByLead(_ context.Context, arg sqlc.ListLeadEventsByLeadParams) ([]sqlc.LeadEvent, error) {
+func (s *fakeLeadStore) ListLeadEventsByLead(_ context.Context, arg sqlc.ListLeadEventsByLeadParams) ([]sqlc.ListLeadEventsByLeadRow, error) {
 	s.leadMu.Lock()
 	defer s.leadMu.Unlock()
 
@@ -433,7 +458,18 @@ func (s *fakeLeadStore) ListLeadEventsByLead(_ context.Context, arg sqlc.ListLea
 	sort.Slice(evs, func(i, j int) bool {
 		return evs[i].CreatedAt.Time.Before(evs[j].CreatedAt.Time)
 	})
-	return evs, nil
+	rows := leadEventRows(evs)
+	// Mirrors the LEFT JOIN users in ListLeadEventsByLead (CRM-19 actor_name).
+	s.mu.Lock()
+	for i := range rows {
+		for _, u := range s.users {
+			if u.ID == rows[i].ActorID && u.OrganizationID == l.OrganizationID {
+				rows[i].ActorName = u.FullName
+			}
+		}
+	}
+	s.mu.Unlock()
+	return rows, nil
 }
 
 func (s *fakeLeadStore) CreateLeadEvent(_ context.Context, arg sqlc.CreateLeadEventParams) (sqlc.LeadEvent, error) {
@@ -483,14 +519,14 @@ func TestLeadsAPI_ListFilterAndAggregates(t *testing.T) {
 	rakhatCookie := loginAs(t, router, "operator@rakhat.kz", testPassword)
 
 	tests := []struct {
-		name           string
-		query          string
-		wantStatus     int
-		wantCount      int
-		wantInWork     int
-		wantInWorkAmt  int64
-		wantFirstCode  string
-		wantNoNDDA     bool
+		name          string
+		query         string
+		wantStatus    int
+		wantCount     int
+		wantInWork    int
+		wantInWorkAmt int64
+		wantFirstCode string
+		wantNoNDDA    bool
 	}{
 		{
 			name:          "all rakhat leads with aggregates",
@@ -902,4 +938,83 @@ func TestLeadsAPI_TenantIsolationAndRBACPIIMasking(t *testing.T) {
 	if strings.Contains(recIG.Body.String(), "@aru_k") {
 		t.Fatalf("raw Instagram handle leaked in topmd_support lead ai_summary: %s", recIG.Body.String())
 	}
+}
+
+// leadEventRows adapts stored fake events to the ListLeadEventsByLead row type (CRM-19 actor_name).
+func leadEventRows(evs []sqlc.LeadEvent) []sqlc.ListLeadEventsByLeadRow {
+	out := make([]sqlc.ListLeadEventsByLeadRow, 0, len(evs))
+	for _, e := range evs {
+		out = append(out, sqlc.ListLeadEventsByLeadRow{
+			ID: e.ID, LeadID: e.LeadID, ActorType: e.ActorType, ActorID: e.ActorID,
+			Kind: e.Kind, Body: e.Body, Metadata: e.Metadata, CreatedAt: e.CreatedAt,
+		})
+	}
+	return out
+}
+
+// --- CRM-19 fakes ---
+
+func (s *fakeLeadStore) UpdateLeadCallbackAt(_ context.Context, arg sqlc.UpdateLeadCallbackAtParams) (sqlc.Lead, error) {
+	s.leadMu.Lock()
+	defer s.leadMu.Unlock()
+	key := service.FormatUUID(arg.ID)
+	l, ok := s.leads[key]
+	if !ok || l.OrganizationID != arg.OrganizationID {
+		return sqlc.Lead{}, pgx.ErrNoRows
+	}
+	l.CallbackAt = arg.CallbackAt
+	s.leads[key] = l
+	return l, nil
+}
+
+func (s *fakeLeadStore) UpdateLeadRefusalReason(_ context.Context, arg sqlc.UpdateLeadRefusalReasonParams) (sqlc.Lead, error) {
+	s.leadMu.Lock()
+	defer s.leadMu.Unlock()
+	key := service.FormatUUID(arg.ID)
+	l, ok := s.leads[key]
+	if !ok || l.OrganizationID != arg.OrganizationID {
+		return sqlc.Lead{}, pgx.ErrNoRows
+	}
+	l.RefusalReason = arg.RefusalReason
+	s.leads[key] = l
+	return l, nil
+}
+
+func (s *fakeLeadStore) RescheduleOpenLeadTask(_ context.Context, arg sqlc.RescheduleOpenLeadTaskParams) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var n int64
+	for id, t := range s.tasks {
+		if t.OrganizationID == arg.OrganizationID && t.LeadID == arg.LeadID && t.Title == arg.Title && !t.IsDone {
+			t.DueAt = arg.DueAt
+			t.AssigneeID = arg.AssigneeID
+			t.AssigneeLabel = arg.AssigneeLabel
+			s.tasks[id] = t
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (s *fakeLeadStore) GetDialogByID(_ context.Context, arg sqlc.GetDialogByIDParams) (sqlc.Dialog, error) {
+	s.leadMu.Lock()
+	defer s.leadMu.Unlock()
+	d, ok := s.dialogs[service.FormatUUID(arg.ID)]
+	if !ok || d.OrganizationID != arg.OrganizationID {
+		return sqlc.Dialog{}, pgx.ErrNoRows
+	}
+	return d, nil
+}
+
+func (s *fakeLeadStore) LinkDialogLead(_ context.Context, arg sqlc.LinkDialogLeadParams) (int64, error) {
+	s.leadMu.Lock()
+	defer s.leadMu.Unlock()
+	key := service.FormatUUID(arg.ID)
+	d, ok := s.dialogs[key]
+	if !ok || d.OrganizationID != arg.OrganizationID || d.LeadID.Valid {
+		return 0, nil
+	}
+	d.LeadID = arg.LeadID
+	s.dialogs[key] = d
+	return 1, nil
 }

@@ -132,6 +132,7 @@ func main() {
 		authSvc = service.NewAuthService(queries, jwtSecret, service.DefaultTokenTTL)
 		userSvc = service.NewUserService(queries, service.NewPgxUserTxRunner(pool, queries), authSvc, logger)
 		contactSvc = service.NewContactService(queries, logger)
+		contactSvc.SetTxRunner(service.NewPgxContactTxRunner(pool, queries))
 		taskSvc = service.NewTaskService(queries)
 		projectSvc = service.NewProjectService(queries)
 		analyticsSvc = service.NewAnalyticsService(queries)

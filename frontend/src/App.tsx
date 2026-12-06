@@ -6,6 +6,7 @@ import { SetPasswordPage } from "@/components/auth/SetPasswordPage";
 import { DialogsPage } from "@/components/dialogs/DialogsPage";
 import { AppShell } from "@/components/layout/AppShell";
 import { AnalyticsPage } from "@/components/analytics/AnalyticsPage";
+import { ContactsPage } from "@/components/contacts/ContactsPage";
 import { LeadsPage } from "@/components/leads/LeadsPage";
 import { ProjectsPage } from "@/components/projects/ProjectsPage";
 import { StaffPage } from "@/components/staff/StaffPage";
@@ -448,6 +449,12 @@ export function App() {
         />
       ) : section === "projects" ? (
         <ProjectsPage
+          user={user}
+          searchQuery={searchQuery}
+          realtimeTick={realtimeTick}
+        />
+      ) : section === "contacts" ? (
+        <ContactsPage
           user={user}
           searchQuery={searchQuery}
           realtimeTick={realtimeTick}

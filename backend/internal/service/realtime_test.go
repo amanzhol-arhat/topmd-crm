@@ -209,7 +209,7 @@ func TestRedactLeadEventMetadataPII(t *testing.T) {
 		},
 	}
 
-	masked := toLeadEventDTOsMasked(rows, contact, true)
+	masked := toLeadEventDTOsMasked(leadEventRows(rows), contact, true)
 	wire, _ := json.Marshal(masked)
 	raw := string(wire)
 

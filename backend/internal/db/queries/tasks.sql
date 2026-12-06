@@ -105,3 +105,14 @@ RETURNING id, organization_id, project_id, lead_id, scope, title, assignee_id, a
 -- name: DeleteTaskInScopes :execrows
 DELETE FROM tasks
 WHERE id = sqlc.arg(id) AND organization_id = sqlc.arg(organization_id) AND scope = ANY(sqlc.arg(scopes)::text[]);
+
+-- name: RescheduleOpenLeadTask :execrows
+-- CRM-19: перенос открытой авто-задачи «Перезвонить» вместо создания дубля.
+UPDATE tasks
+SET due_at = sqlc.arg(due_at),
+    assignee_id = sqlc.arg(assignee_id),
+    assignee_label = sqlc.arg(assignee_label)
+WHERE organization_id = sqlc.arg(organization_id)
+  AND lead_id = sqlc.arg(lead_id)
+  AND title = sqlc.arg(title)
+  AND is_done = false;

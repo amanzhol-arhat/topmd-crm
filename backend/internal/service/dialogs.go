@@ -44,10 +44,13 @@ type DialogStore interface {
 	UpdateDialogState(ctx context.Context, arg sqlc.UpdateDialogStateParams) (sqlc.Dialog, error)
 	UpdateDialogLastMessage(ctx context.Context, arg sqlc.UpdateDialogLastMessageParams) (sqlc.Dialog, error)
 	ListMessagesByDialog(ctx context.Context, arg sqlc.ListMessagesByDialogParams) ([]sqlc.Message, error)
+	// CRM-19: operator names next to their messages instead of the generic «Оператор».
+	ListUserNamesByOrg(ctx context.Context, organizationID string) ([]sqlc.ListUserNamesByOrgRow, error)
 	CreateMessage(ctx context.Context, arg sqlc.CreateMessageParams) (sqlc.Message, error)
 	GetLeadByID(ctx context.Context, arg sqlc.GetLeadByIDParams) (sqlc.Lead, error)
 	TouchLeadUpdatedAt(ctx context.Context, arg sqlc.TouchLeadUpdatedAtParams) (sqlc.Lead, error)
 	CreateLeadEvent(ctx context.Context, arg sqlc.CreateLeadEventParams) (sqlc.LeadEvent, error)
+	ListContactPreviousNamesByOrg(ctx context.Context, organizationID string) ([]sqlc.ListContactPreviousNamesByOrgRow, error)
 }
 
 // DialogTxRunner executes dialog mutations inside a single database transaction.
@@ -111,6 +114,7 @@ type DialogMessageDTO struct {
 	DialogID   string    `json:"dialog_id"`
 	SenderType string    `json:"sender_type"`
 	SenderID   string    `json:"sender_id,omitempty"`
+	SenderName string    `json:"sender_name,omitempty"`
 	Body       string    `json:"body"`
 	CreatedAt  time.Time `json:"created_at"`
 }
@@ -253,8 +257,19 @@ func (s *DialogService) ListDialogs(ctx context.Context, p Principal, filter Lis
 		if err != nil {
 			return DialogListResponse{}, fmt.Errorf("list dialogs for org %s: %w", orgID, err)
 		}
+		var aliases contactNameAliases
+		if maskPII && len(rows) > 0 {
+			if aliases, err = loadContactNameAliases(ctx, s.store, orgID); err != nil {
+				return DialogListResponse{}, err
+			}
+		}
 		for _, row := range rows {
-			items = append(items, mapDialogRowToDTO(dialogRowFields(row), maskPII))
+			dto := mapDialogRowToDTO(dialogRowFields(row), maskPII)
+			if maskPII {
+				dto.LastMessage = aliases.text(row.ContactID, row.ContactPhone, dto.LastMessage)
+				dto.LeadNeed = aliases.text(row.ContactID, row.ContactPhone, dto.LeadNeed)
+			}
+			items = append(items, dto)
 		}
 	}
 
@@ -329,13 +344,34 @@ func (s *DialogService) GetDialogMessages(
 		CreatedAt:      row.ContactCreatedAt,
 	}
 
+	var aliases contactNameAliases
+	if maskPII {
+		if aliases, err = loadContactNameAliases(ctx, s.store, foundOrg); err != nil {
+			return DialogMessagesResponse{}, err
+		}
+	}
+
+	staffNames := s.staffNames(ctx, foundOrg)
 	msgDTOs := make([]DialogMessageDTO, 0, len(msgs))
 	for _, m := range msgs {
-		msgDTOs = append(msgDTOs, mapDialogMessageToDTO(m, rawContact, row.Channel, row.ExternalChatID, maskPII))
+		dto := mapDialogMessageToDTO(m, rawContact, row.Channel, row.ExternalChatID, maskPII)
+		if maskPII {
+			dto.Body = aliases.text(row.ContactID, row.ContactPhone, dto.Body)
+		}
+		if m.SenderType == MessageSenderOperator {
+			dto.SenderName = staffNames[dto.SenderID]
+		}
+		msgDTOs = append(msgDTOs, dto)
+	}
+
+	dialogDTO := mapDialogRowToDTO(dialogGetRowFields(row), maskPII)
+	if maskPII {
+		dialogDTO.LastMessage = aliases.text(row.ContactID, row.ContactPhone, dialogDTO.LastMessage)
+		dialogDTO.LeadNeed = aliases.text(row.ContactID, row.ContactPhone, dialogDTO.LeadNeed)
 	}
 
 	return DialogMessagesResponse{
-		Dialog:   mapDialogRowToDTO(dialogGetRowFields(row), maskPII),
+		Dialog:   dialogDTO,
 		Messages: msgDTOs,
 	}, nil
 }
@@ -587,6 +623,7 @@ func (s *DialogService) SendDialogMessage(
 
 	dialogDTO := mapDialogRowToDTO(dialogGetRowFields(updatedRow), false)
 	msgDTO := mapDialogMessageToDTO(createdMsg, sqlc.Contact{}, updatedRow.Channel, updatedRow.ExternalChatID, false)
+	msgDTO.SenderName = s.staffNames(ctx, p.OrganizationID)[msgDTO.SenderID]
 
 	s.publishDialogMessage(ctx, dialogDTO, msgDTO)
 
@@ -1071,4 +1108,19 @@ func derefString(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+// staffNames maps user id → full name for the organization (staff names are not patient PII).
+// Best effort: a lookup failure only loses the names, never the messages.
+func (s *DialogService) staffNames(ctx context.Context, orgID string) map[string]string {
+	rows, err := s.store.ListUserNamesByOrg(ctx, orgID)
+	if err != nil {
+		s.logger.Warn("list staff names for dialog", "organization_id", orgID, "error", err)
+		return nil
+	}
+	out := make(map[string]string, len(rows))
+	for _, r := range rows {
+		out[FormatUUID(r.ID)] = r.FullName
+	}
+	return out
 }

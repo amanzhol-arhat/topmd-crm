@@ -903,6 +903,21 @@ describe("LeadsPage: deep links and screen state in the URL (CRM-25)", () => {
     expect(window.location.pathname).toBe("/leads");
   });
 
+  it("links from the lead drawer to the patient card (/contacts/:id)", async () => {
+    stubLeadsApi();
+    window.history.replaceState(null, "", "/leads/L-1041");
+    const { unmount } = renderPage();
+
+    const drawer = await screen.findByTestId("lead-drawer");
+    const link = await within(drawer).findByRole("button", { name: "Карточка пациента" });
+    // In the app the section switch unmounts LeadsPage; do the same here right after navigating.
+    act(() => {
+      fireEvent.click(link);
+      unmount();
+    });
+    expect(window.location.pathname).toBe("/contacts/contact-1041");
+  });
+
   it("puts the opened lead into the URL and closes it on browser Back", async () => {
     stubLeadsApi();
     renderPage();

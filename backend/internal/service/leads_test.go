@@ -25,6 +25,8 @@ type memLeadStore struct {
 	contacts    map[string]sqlc.Contact
 	leads       map[string]sqlc.Lead
 	events      map[string][]sqlc.LeadEvent
+	tasks       []sqlc.Task
+	dialogs     map[string]sqlc.Dialog
 	seq         int
 	now         func() time.Time
 	failEventOp bool
@@ -39,6 +41,7 @@ func newMemLeadStore(nowFn func() time.Time) *memLeadStore {
 		contacts: make(map[string]sqlc.Contact),
 		leads:    make(map[string]sqlc.Lead),
 		events:   make(map[string][]sqlc.LeadEvent),
+		dialogs:  make(map[string]sqlc.Dialog),
 		now:      nowFn,
 	}
 	s.orgs["rakhat"] = sqlc.Organization{ID: "rakhat", Name: "Клиника «Рахат»", Settings: []byte(`{"support_access":true}`)}
@@ -263,6 +266,8 @@ func (s *memLeadStore) GetLeadWithContactByID(_ context.Context, arg sqlc.GetLea
 		ExternalRef:        l.ExternalRef,
 		CreatedAt:          l.CreatedAt,
 		UpdatedAt:          l.UpdatedAt,
+		CallbackAt:         l.CallbackAt,
+		RefusalReason:      l.RefusalReason,
 		ContactDisplayName: c.DisplayName,
 		ContactPhone:       c.Phone,
 		ContactIgUsername:  c.IgUsername,
@@ -421,6 +426,13 @@ func (s *memLeadStore) UpdateLead(_ context.Context, arg sqlc.UpdateLeadParams) 
 	l.AssigneeLabel = arg.AssigneeLabel
 	l.ExternalRef = copyStringPtr(arg.ExternalRef)
 	l.UpdatedAt = pgtype.Timestamptz{Time: s.now(), Valid: true}
+	// Mirrors UpdateLead SQL (CRM-19): callback only in «cb», refusal reason only in «ref».
+	if l.Status != "cb" {
+		l.CallbackAt = pgtype.Timestamptz{}
+	}
+	if l.Status != "ref" {
+		l.RefusalReason = nil
+	}
 	s.leads[key] = l
 	return l, nil
 }
@@ -436,7 +448,7 @@ func (s *memLeadStore) TouchLeadUpdatedAt(_ context.Context, arg sqlc.TouchLeadU
 	return l, nil
 }
 
-func (s *memLeadStore) ListLeadEventsByLead(_ context.Context, arg sqlc.ListLeadEventsByLeadParams) ([]sqlc.LeadEvent, error) {
+func (s *memLeadStore) ListLeadEventsByLead(_ context.Context, arg sqlc.ListLeadEventsByLeadParams) ([]sqlc.ListLeadEventsByLeadRow, error) {
 	key := FormatUUID(arg.LeadID)
 	l, ok := s.leads[key]
 	if !ok || l.OrganizationID != arg.OrganizationID {
@@ -446,7 +458,7 @@ func (s *memLeadStore) ListLeadEventsByLead(_ context.Context, arg sqlc.ListLead
 	sort.Slice(evs, func(i, j int) bool {
 		return evs[i].CreatedAt.Time.Before(evs[j].CreatedAt.Time)
 	})
-	return evs, nil
+	return leadEventRows(evs), nil
 }
 
 func (s *memLeadStore) CreateLeadEvent(_ context.Context, arg sqlc.CreateLeadEventParams) (sqlc.LeadEvent, error) {
@@ -740,4 +752,83 @@ func TestLeadService_AggregatesAndCrossOrgAssigneeBlocked(t *testing.T) {
 	}); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("expected ErrBadRequest when assigning cross-org user, got %v", err)
 	}
+}
+
+// leadEventRows adapts stored fake events to the ListLeadEventsByLead row type (CRM-19 actor_name).
+func leadEventRows(evs []sqlc.LeadEvent) []sqlc.ListLeadEventsByLeadRow {
+	out := make([]sqlc.ListLeadEventsByLeadRow, 0, len(evs))
+	for _, e := range evs {
+		out = append(out, sqlc.ListLeadEventsByLeadRow{
+			ID: e.ID, LeadID: e.LeadID, ActorType: e.ActorType, ActorID: e.ActorID,
+			Kind: e.Kind, Body: e.Body, Metadata: e.Metadata, CreatedAt: e.CreatedAt,
+		})
+	}
+	return out
+}
+
+// --- CRM-19 fakes ---
+
+func (s *memLeadStore) UpdateLeadCallbackAt(_ context.Context, arg sqlc.UpdateLeadCallbackAtParams) (sqlc.Lead, error) {
+	key := FormatUUID(arg.ID)
+	l, ok := s.leads[key]
+	if !ok || l.OrganizationID != arg.OrganizationID {
+		return sqlc.Lead{}, pgx.ErrNoRows
+	}
+	l.CallbackAt = arg.CallbackAt
+	s.leads[key] = l
+	return l, nil
+}
+
+func (s *memLeadStore) UpdateLeadRefusalReason(_ context.Context, arg sqlc.UpdateLeadRefusalReasonParams) (sqlc.Lead, error) {
+	key := FormatUUID(arg.ID)
+	l, ok := s.leads[key]
+	if !ok || l.OrganizationID != arg.OrganizationID {
+		return sqlc.Lead{}, pgx.ErrNoRows
+	}
+	l.RefusalReason = copyStringPtr(arg.RefusalReason)
+	s.leads[key] = l
+	return l, nil
+}
+
+func (s *memLeadStore) CreateTask(_ context.Context, arg sqlc.CreateTaskParams) (sqlc.Task, error) {
+	t := sqlc.Task{
+		ID: s.nextUUID(), OrganizationID: arg.OrganizationID,
+		ProjectID: arg.ProjectID, LeadID: arg.LeadID, Scope: arg.Scope, Title: arg.Title,
+		AssigneeID: arg.AssigneeID, AssigneeLabel: arg.AssigneeLabel, DueAt: arg.DueAt, IsDone: arg.IsDone,
+		CreatedAt: pgtype.Timestamptz{Time: s.now(), Valid: true},
+	}
+	s.tasks = append(s.tasks, t)
+	return t, nil
+}
+
+func (s *memLeadStore) RescheduleOpenLeadTask(_ context.Context, arg sqlc.RescheduleOpenLeadTaskParams) (int64, error) {
+	var n int64
+	for i, t := range s.tasks {
+		if t.OrganizationID == arg.OrganizationID && t.LeadID == arg.LeadID && t.Title == arg.Title && !t.IsDone {
+			s.tasks[i].DueAt = arg.DueAt
+			s.tasks[i].AssigneeID = arg.AssigneeID
+			s.tasks[i].AssigneeLabel = arg.AssigneeLabel
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (s *memLeadStore) GetDialogByID(_ context.Context, arg sqlc.GetDialogByIDParams) (sqlc.Dialog, error) {
+	d, ok := s.dialogs[FormatUUID(arg.ID)]
+	if !ok || d.OrganizationID != arg.OrganizationID {
+		return sqlc.Dialog{}, pgx.ErrNoRows
+	}
+	return d, nil
+}
+
+func (s *memLeadStore) LinkDialogLead(_ context.Context, arg sqlc.LinkDialogLeadParams) (int64, error) {
+	key := FormatUUID(arg.ID)
+	d, ok := s.dialogs[key]
+	if !ok || d.OrganizationID != arg.OrganizationID || d.LeadID.Valid {
+		return 0, nil
+	}
+	d.LeadID = arg.LeadID
+	s.dialogs[key] = d
+	return 1, nil
 }

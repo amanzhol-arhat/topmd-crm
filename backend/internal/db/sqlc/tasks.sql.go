@@ -399,6 +399,42 @@ func (q *Queries) ListTasksWithRefsByOrgAndScopes(ctx context.Context, arg ListT
 	return items, nil
 }
 
+const rescheduleOpenLeadTask = `-- name: RescheduleOpenLeadTask :execrows
+UPDATE tasks
+SET due_at = $1,
+    assignee_id = $2,
+    assignee_label = $3
+WHERE organization_id = $4
+  AND lead_id = $5
+  AND title = $6
+  AND is_done = false
+`
+
+type RescheduleOpenLeadTaskParams struct {
+	DueAt          pgtype.Timestamptz `json:"due_at"`
+	AssigneeID     pgtype.UUID        `json:"assignee_id"`
+	AssigneeLabel  string             `json:"assignee_label"`
+	OrganizationID string             `json:"organization_id"`
+	LeadID         pgtype.UUID        `json:"lead_id"`
+	Title          string             `json:"title"`
+}
+
+// CRM-19: перенос открытой авто-задачи «Перезвонить» вместо создания дубля.
+func (q *Queries) RescheduleOpenLeadTask(ctx context.Context, arg RescheduleOpenLeadTaskParams) (int64, error) {
+	result, err := q.db.Exec(ctx, rescheduleOpenLeadTask,
+		arg.DueAt,
+		arg.AssigneeID,
+		arg.AssigneeLabel,
+		arg.OrganizationID,
+		arg.LeadID,
+		arg.Title,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const toggleTaskDone = `-- name: ToggleTaskDone :one
 UPDATE tasks
 SET is_done = NOT is_done

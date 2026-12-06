@@ -236,13 +236,13 @@ func (s *fakeBookingStore) CreateLeadEvent(_ context.Context, arg sqlc.CreateLea
 	return ev, nil
 }
 
-func (s *fakeBookingStore) ListLeadEventsByLead(_ context.Context, arg sqlc.ListLeadEventsByLeadParams) ([]sqlc.LeadEvent, error) {
+func (s *fakeBookingStore) ListLeadEventsByLead(_ context.Context, arg sqlc.ListLeadEventsByLeadParams) ([]sqlc.ListLeadEventsByLeadRow, error) {
 	key := service.FormatUUID(arg.LeadID)
 	l, ok := s.leads[key]
 	if !ok || l.OrganizationID != arg.OrganizationID {
 		return nil, nil
 	}
-	return append([]sqlc.LeadEvent(nil), s.events[key]...), nil
+	return leadEventRows(s.events[key]), nil
 }
 
 func (s *fakeBookingStore) CreateAuditLog(_ context.Context, arg sqlc.CreateAuditLogParams) (sqlc.AuditLog, error) {
@@ -263,15 +263,15 @@ func (s *fakeBookingStore) CreateAuditLog(_ context.Context, arg sqlc.CreateAudi
 }
 
 type stubMiddlelayerClient struct {
-	bookCalls      int
-	cancelCalls    int
-	readCalls      int
-	lastReq        middlelayer.BookRequest
-	lastCancelReq  middlelayer.CancelRequest
-	bookResp       middlelayer.BookResponse
-	bookErr        error
-	cancelResp     middlelayer.CancelResponse
-	cancelErr      error
+	bookCalls     int
+	cancelCalls   int
+	readCalls     int
+	lastReq       middlelayer.BookRequest
+	lastCancelReq middlelayer.CancelRequest
+	bookResp      middlelayer.BookResponse
+	bookErr       error
+	cancelResp    middlelayer.CancelResponse
+	cancelErr     error
 }
 
 func (c *stubMiddlelayerClient) GetCatalog(context.Context, middlelayer.CatalogFilter) (middlelayer.CatalogResponse, error) {
@@ -908,4 +908,16 @@ func TestBookingService_PerOrgMiddlelayerRouting(t *testing.T) {
 			t.Fatalf("expected 0 audit_logs, got %d", len(store.auditLogs))
 		}
 	})
+}
+
+// leadEventRows adapts stored fake events to the ListLeadEventsByLead row type (CRM-19 actor_name).
+func leadEventRows(evs []sqlc.LeadEvent) []sqlc.ListLeadEventsByLeadRow {
+	out := make([]sqlc.ListLeadEventsByLeadRow, 0, len(evs))
+	for _, e := range evs {
+		out = append(out, sqlc.ListLeadEventsByLeadRow{
+			ID: e.ID, LeadID: e.LeadID, ActorType: e.ActorType, ActorID: e.ActorID,
+			Kind: e.Kind, Body: e.Body, Metadata: e.Metadata, CreatedAt: e.CreatedAt,
+		})
+	}
+	return out
 }

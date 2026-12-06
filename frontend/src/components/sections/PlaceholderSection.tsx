@@ -18,21 +18,9 @@ interface SectionInfo {
 }
 
 const SECTION_COPY: Record<
-  Exclude<NavSectionId, "leads" | "dialogs" | "staff">,
+  Exclude<NavSectionId, "leads" | "dialogs" | "contacts" | "staff">,
   SectionInfo
 > = {
-  contacts: {
-    title: "Контакты",
-    stageBadge: "В работе · CRM-8",
-    isV2: false,
-    description:
-      "Единая база пациентов клиники с историей всех обращений, типом приёма из 1С и контролем PII Masking для поддержки TopMD.",
-    items: [
-      "Карточка пациента: телефон, Instagram, язык, последний филиал",
-      "История всех заявок и записей пациента в 1С",
-      "Журнал раскрытий PII (`audit_logs`) для администраторов клиники",
-    ],
-  },
   projects: {
     title: "Проекты внедрения",
     stageBadge: "В работе · CRM-8",
@@ -111,7 +99,7 @@ const SECTION_COPY: Record<
 };
 
 interface PlaceholderSectionProps {
-  section: Exclude<NavSectionId, "leads" | "dialogs" | "staff">;
+  section: Exclude<NavSectionId, "leads" | "dialogs" | "contacts" | "staff">;
   onBackToLeads?: () => void;
   canViewLeads?: boolean;
 }

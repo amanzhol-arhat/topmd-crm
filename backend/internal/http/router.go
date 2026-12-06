@@ -114,6 +114,11 @@ func NewRouter(opts RouterOptions) http.Handler {
 					cr.Get("/contacts/{id}", ch.Get)
 				})
 
+				authed.With(RequireRoles(
+					service.RoleClinicOperator,
+					service.RoleClinicAdmin,
+				)).Patch("/contacts/{id}", ch.Update)
+
 				authed.With(RequireRoles(service.RoleTopMDSupport)).
 					Post("/contacts/{id}/reveal", ch.Reveal)
 
@@ -165,6 +170,9 @@ func NewRouter(opts RouterOptions) http.Handler {
 					lr.Post("/leads/{id}/take", lh.Take)
 					lr.Post("/leads/{id}/done", lh.Done)
 					lr.Post("/leads/{id}/nocall", lh.NoCall)
+					lr.Post("/leads/{id}/callback", lh.Callback)
+					lr.Post("/leads/{id}/comments", lh.AddComment)
+					lr.Post("/dialogs/{id}/lead", lh.CreateFromDialog)
 					lr.Post("/leads/{id}/book", bh.BookLead)
 					lr.Post("/leads/{id}/booking/cancel", bh.CancelBooking)
 					lr.Post("/leads/{id}/booking/reschedule", bh.RescheduleBooking)

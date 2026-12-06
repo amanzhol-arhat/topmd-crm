@@ -41,6 +41,9 @@ export interface NavItemConfig {
   adminOnly?: boolean;
 }
 
+/** Sections that filter by the header search themselves; elsewhere typing jumps to «Заявки». */
+const SEARCHABLE_SECTIONS = new Set<NavSectionId>(["leads", "contacts"]);
+
 export const NAV_ITEMS: readonly NavItemConfig[] = [
   { id: "leads", label: "Заявки", phase: "v1", icon: Inbox },
   { id: "dialogs", label: "Диалоги", phase: "v1", icon: MessageSquare },
@@ -270,7 +273,10 @@ export function AppShell({
               value={searchQuery}
               onChange={(e) => {
                 onSearchChange(e.target.value);
-                if (activeSection !== "leads" && e.target.value.trim()) {
+                if (
+                  !SEARCHABLE_SECTIONS.has(activeSection) &&
+                  e.target.value.trim()
+                ) {
                   handleSelectNavSection("leads");
                 }
               }}

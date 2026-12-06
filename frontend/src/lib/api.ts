@@ -7,6 +7,8 @@ import type {
   CancelBookingResult,
   CatalogResponse,
   ChannelFilter,
+  ContactDetailDTO,
+  ContactListItemDTO,
   CreateLeadPayload,
   CreateLeadResult,
   CreateProjectPayload,
@@ -32,6 +34,7 @@ import type {
   StaffUserDTO,
   TakeoverDialogResult,
   TaskDTO,
+  UpdateContactPayload,
   UpdateLeadPayload,
   UpdateProjectPayload,
   UpdateStaffPayload,
@@ -46,6 +49,8 @@ export class ApiError extends Error {
   readonly retryAllowed?: boolean;
   readonly previousCancelled?: boolean;
   readonly cancelledExternalRef?: string;
+  /** Field rejected by validation (e.g. `phone` for PATCH /api/contacts/{id}). */
+  readonly field?: string;
 
   constructor(
     message: string,
@@ -56,6 +61,7 @@ export class ApiError extends Error {
       retryAllowed?: boolean;
       previousCancelled?: boolean;
       cancelledExternalRef?: string;
+      field?: string;
     },
   ) {
     super(message);
@@ -66,6 +72,7 @@ export class ApiError extends Error {
     this.retryAllowed = options?.retryAllowed;
     this.previousCancelled = options?.previousCancelled;
     this.cancelledExternalRef = options?.cancelledExternalRef;
+    this.field = options?.field;
   }
 }
 
@@ -76,6 +83,7 @@ interface RawErrorPayload {
   retry_allowed?: boolean;
   previous_cancelled?: boolean;
   cancelled_external_ref?: string;
+  field?: string;
 }
 
 type UnauthorizedHandler = () => void;
@@ -140,6 +148,7 @@ async function requestJSON<T>(
       retryAllowed: errPayload.retry_allowed,
       previousCancelled: errPayload.previous_cancelled,
       cancelledExternalRef: errPayload.cancelled_external_ref,
+      field: errPayload.field,
     });
   }
 
@@ -257,6 +266,8 @@ export interface ListLeadsParams {
   status?: LeadStageId | "";
   q?: string;
   organizationId?: string;
+  /** "" — все, "me", "none" или id сотрудника. */
+  assignee?: string;
 }
 
 export async function listLeads(
@@ -274,6 +285,9 @@ export async function listLeads(
   }
   if (params.organizationId && params.organizationId.trim()) {
     qs.set("organization_id", params.organizationId.trim());
+  }
+  if (params.assignee) {
+    qs.set("assignee", params.assignee);
   }
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
   return requestJSON<LeadListResponse>(`/api/leads${suffix}`);
@@ -343,6 +357,39 @@ export async function markLeadNoCall(
   );
 }
 
+/** CRM-19: «Перезвонить в…» — stage «Перезвонить», time and an automatic task. */
+export async function setLeadCallback(
+  id: string,
+  payload: { callback_at: string; note?: string },
+): Promise<LeadDetailDTO> {
+  return requestJSON<LeadDetailDTO>(
+    `/api/leads/${encodeURIComponent(id)}/callback`,
+    { method: "POST", body: JSON.stringify(payload) },
+  );
+}
+
+/** CRM-19: comment in the lead history (author and time come from the server). */
+export async function addLeadComment(
+  id: string,
+  text: string,
+): Promise<LeadDetailDTO> {
+  return requestJSON<LeadDetailDTO>(
+    `/api/leads/${encodeURIComponent(id)}/comments`,
+    { method: "POST", body: JSON.stringify({ text }) },
+  );
+}
+
+/** CRM-19: create a lead for a dialog that has none and link them. */
+export async function createLeadFromDialog(
+  dialogId: string,
+  payload: { need?: string } = {},
+): Promise<CreateLeadResult> {
+  return requestJSON<CreateLeadResult>(
+    `/api/dialogs/${encodeURIComponent(dialogId)}/lead`,
+    { method: "POST", body: JSON.stringify(payload) },
+  );
+}
+
 export async function fetch1CCatalog(): Promise<CatalogResponse> {
   return requestJSON<CatalogResponse>("/api/1c/catalog");
 }
@@ -407,6 +454,53 @@ export async function revealContactPII(
         reason,
         ...(organizationId ? { organization_id: organizationId } : {}),
       }),
+    },
+  );
+}
+
+export interface ListContactsParams {
+  q?: string;
+  organizationId?: string;
+}
+
+export async function listContacts(
+  params: ListContactsParams = {},
+): Promise<ContactListItemDTO[]> {
+  const qs = new URLSearchParams();
+  if (params.q && params.q.trim()) {
+    qs.set("q", params.q.trim());
+  }
+  if (params.organizationId && params.organizationId.trim()) {
+    qs.set("organization_id", params.organizationId.trim());
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const data = await requestJSON<{ items: ContactListItemDTO[] }>(
+    `/api/contacts${suffix}`,
+  );
+  return data.items ?? [];
+}
+
+export async function getContact(
+  id: string,
+  organizationId?: string,
+): Promise<ContactDetailDTO> {
+  const suffix = organizationId
+    ? `?organization_id=${encodeURIComponent(organizationId)}`
+    : "";
+  return requestJSON<ContactDetailDTO>(
+    `/api/contacts/${encodeURIComponent(id)}${suffix}`,
+  );
+}
+
+export async function updateContact(
+  id: string,
+  payload: UpdateContactPayload,
+): Promise<ContactDetailDTO> {
+  return requestJSON<ContactDetailDTO>(
+    `/api/contacts/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
     },
   );
 }
