@@ -229,6 +229,82 @@ describe("App shell, login, navigation badges and v2 placeholders", () => {
     expect(window.location.pathname).toBe("/login");
   });
 
+  it("keeps a deep link /leads/L-1041 through login and opens that lead (CRM-25)", async () => {
+    let authed = false;
+    const leadDetailCalls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/healthz") {
+        // fixtures mode pre-fills the demo credentials in the login form
+        return jsonResponse({ status: "ok", source: "fixtures", dependencies: {} });
+      }
+      if (url === "/api/auth/me") {
+        return authed
+          ? jsonResponse({ user: DEMO_USER })
+          : jsonResponse({ error: "unauthorized" }, 401);
+      }
+      if (url === "/api/auth/login") {
+        authed = true;
+        return jsonResponse({ user: DEMO_USER });
+      }
+      if (url === "/api/leads/L-1041") {
+        leadDetailCalls.push(url);
+        return jsonResponse({ ...DEMO_LEADS_RESPONSE.items[0], timeline: [] });
+      }
+      if (url.startsWith("/api/leads")) {
+        return jsonResponse(DEMO_LEADS_RESPONSE);
+      }
+      if (url === "/api/tasks") {
+        return jsonResponse({ items: [] });
+      }
+      if (url.startsWith("/api/dialogs")) {
+        return jsonResponse({ items: [] });
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    window.history.replaceState(null, "", "/leads/L-1041?view=list");
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Вход в систему")).toBeInTheDocument();
+    });
+    expect(window.location.pathname).toBe("/login");
+    expect(new URLSearchParams(window.location.search).get("next")).toBe(
+      "/leads/L-1041?view=list",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Войти" }));
+
+    expect(await screen.findByTestId("lead-drawer")).toBeInTheDocument();
+    expect(`${window.location.pathname}${window.location.search}`).toBe(
+      "/leads/L-1041?view=list",
+    );
+    expect(screen.getByTestId("leads-table")).toBeInTheDocument();
+    expect(leadDetailCalls).toContain("/api/leads/L-1041");
+  });
+
+  it("ignores an external ?next= redirect after login", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/auth/me") return jsonResponse({ user: DEMO_USER });
+      if (url.startsWith("/api/leads")) return jsonResponse(DEMO_LEADS_RESPONSE);
+      if (url === "/api/tasks") return jsonResponse({ items: [] });
+      if (url.startsWith("/api/dialogs")) return jsonResponse({ items: [] });
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    window.history.replaceState(null, "", "/login?next=//evil.example/phish");
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/leads");
+    });
+    expect(window.location.search).toBe("");
+  });
+
   it("updates leads list and displays live toast immediately on SSE lead.created and dialog.message", async () => {
     const listeners = new Map<string, Set<(e: Event) => void>>();
 

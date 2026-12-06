@@ -6,7 +6,7 @@ import {
   RefreshCw,
   Shield,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmLeaveDoneDialog } from "@/components/leads/ConfirmLeaveDoneDialog";
 import { CreateLeadModal } from "@/components/leads/CreateLeadModal";
 import { LeadDrawer } from "@/components/leads/LeadDrawer";
@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ApiError, cancelLeadBooking, listLeads, updateLead } from "@/lib/api";
 import { formatKZT } from "@/lib/format";
+import { buildPath, useAppRouter } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import {
   CHANNEL_FILTERS,
@@ -48,15 +49,11 @@ export function LeadsPage({
   realtimeTick = 0,
   lastUpdatedLeadId = null,
 }: LeadsPageProps) {
-  const [viewMode, setViewMode] = useState<ViewMode>("kanban");
-  const [channelFilter, setChannelFilter] = useState<ChannelFilter>("all");
-  const [supportOrgFilter, setSupportOrgFilter] = useState<string>("");
   const [leads, setLeads] = useState<LeadDTO[]>([]);
   const [aggregates, setAggregates] = useState<LeadAggregates | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
-  const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [movingLeadId, setMovingLeadId] = useState<string | null>(null);
   const [pendingLeaveDone, setPendingLeaveDone] = useState<{
@@ -70,6 +67,55 @@ export function LeadsPage({
   const canEdit =
     user.role === "clinic_operator" || user.role === "clinic_admin";
   const isSupport = user.role === "topmd_support";
+
+  // Screen state lives in the URL (/leads/L-1041?view=list&channel=wa&org=rakhat)
+  // so that it survives reloads, can be shared as a link and follows back/forward.
+  const { params, query, navigate } = useAppRouter();
+  const selectedLeadCode = params[0] ?? null;
+  const viewMode: ViewMode = query.get("view") === "list" ? "list" : "kanban";
+  const channelParam = query.get("channel");
+  const channelFilter: ChannelFilter =
+    CHANNEL_FILTERS.find((item) => item.id === channelParam)?.id ?? "all";
+  const supportOrgFilter = isSupport ? (query.get("org") ?? "") : "";
+
+  const listQuery = useMemo(
+    () => ({
+      view: viewMode === "list" ? "list" : null,
+      channel: channelFilter !== "all" ? channelFilter : null,
+      org: supportOrgFilter || null,
+    }),
+    [viewMode, channelFilter, supportOrgFilter],
+  );
+
+  const goToLeads = useCallback(
+    (
+      leadCode: string | null,
+      patch: Partial<Record<keyof typeof listQuery, string | null>> = {},
+      options?: { replace?: boolean },
+    ) => {
+      navigate(
+        buildPath(leadCode ? ["leads", leadCode] : ["leads"], {
+          ...listQuery,
+          ...patch,
+        }),
+        options,
+      );
+    },
+    [navigate, listQuery],
+  );
+
+  const setViewMode = (mode: ViewMode) =>
+    goToLeads(selectedLeadCode, { view: mode === "list" ? "list" : null }, { replace: true });
+  const setChannelFilter = (channel: ChannelFilter) =>
+    goToLeads(selectedLeadCode, { channel: channel !== "all" ? channel : null }, { replace: true });
+  const setSupportOrgFilter = (org: string) =>
+    goToLeads(selectedLeadCode, { org: org || null }, { replace: true });
+
+  const openLead = (leadId: string) => {
+    const lead = leads.find((item) => item.id === leadId);
+    if (lead) goToLeads(lead.code);
+  };
+  const closeLead = useCallback(() => goToLeads(null), [goToLeads]);
 
   const [debouncedQuery, setDebouncedQuery] = useState(searchQuery);
   useEffect(() => {
@@ -221,7 +267,7 @@ export function LeadsPage({
         ? `Повторное обращение за 1 час склеено с активной заявкой ${result.code}`
         : `Создана заявка ${result.code}`,
     );
-    setSelectedLeadId(result.id);
+    goToLeads(result.code);
     void fetchLeadsList();
   };
 
@@ -242,6 +288,12 @@ export function LeadsPage({
       </div>
     );
   }
+
+  const selectedLeadId = selectedLeadCode
+    ? (leads.find(
+        (item) => item.code.toUpperCase() === selectedLeadCode.toUpperCase(),
+      )?.id ?? null)
+    : null;
 
   const totalCount = aggregates?.total_count ?? leads.length;
   const inWorkCount = aggregates?.in_work_count ?? 0;
@@ -440,7 +492,7 @@ export function LeadsPage({
           movingLeadId={movingLeadId}
           onSelectLead={(leadId) => {
             onInteract?.();
-            setSelectedLeadId(leadId);
+            openLead(leadId);
           }}
           onMoveLead={(leadId, stage) => {
             onInteract?.();
@@ -454,7 +506,7 @@ export function LeadsPage({
           selectedLeadId={selectedLeadId}
           onSelectLead={(leadId) => {
             onInteract?.();
-            setSelectedLeadId(leadId);
+            openLead(leadId);
           }}
           onScrollTable={onInteract}
         />
@@ -467,9 +519,9 @@ export function LeadsPage({
         onCreated={handleLeadCreated}
       />
 
-      {/* Right Lead Drawer (600px) */}
+      {/* Right Lead Drawer (600px), opened by /leads/:code */}
       <LeadDrawer
-        leadId={selectedLeadId}
+        leadId={selectedLeadCode}
         organizationId={isSupport ? supportOrgFilter || undefined : undefined}
         user={user}
         refreshTick={
@@ -477,7 +529,7 @@ export function LeadsPage({
             ? realtimeTick
             : 0
         }
-        onClose={() => setSelectedLeadId(null)}
+        onClose={closeLead}
         onLeadUpdated={handleLeadUpdated}
       />
 

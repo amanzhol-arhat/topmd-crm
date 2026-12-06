@@ -15,6 +15,7 @@ import {
   Phone,
   PhoneOff,
   Play,
+  SearchX,
   ShieldAlert,
   Sparkles,
   User,
@@ -59,6 +60,7 @@ import {
 } from "@/types/crm";
 
 interface LeadDrawerProps {
+  /** Lead UUID or code (L-1041): GET /api/leads/{id} accepts both. */
   leadId: string | null;
   organizationId?: string;
   user: UserProfile;
@@ -126,6 +128,7 @@ export function LeadDrawer({
   const [lead, setLead] = useState<LeadDetailDTO | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notFound, setNotFound] = useState(false);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -194,12 +197,18 @@ export function LeadDrawer({
     setRevealAuditInfo(null);
     setRevealError(null);
 
+    setNotFound(false);
     try {
       const detail = await getLead(id, organizationId);
       setLead(detail);
       setEditNeed(detail.need);
       setEditAmount(String(detail.amount_kzt ?? 0));
     } catch (err) {
+      // A deep link to a lead of another clinic or a non-existent code is a 404
+      // (tenant isolation on the backend); a malformed reference is a 400.
+      setNotFound(
+        err instanceof ApiError && (err.status === 404 || err.status === 400),
+      );
       setError(
         err instanceof ApiError
           ? err.message
@@ -693,7 +702,7 @@ export function LeadDrawer({
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-divider px-5 py-4">
           <div className="flex min-w-0 items-center gap-2.5">
             <h2 className="font-mono text-base font-bold text-ink tabular-nums">
-              {lead ? lead.code : "Загрузка..."}
+              {lead ? lead.code : notFound ? leadId : "Загрузка..."}
             </h2>
             {channelCfg && (
               <span
@@ -731,6 +740,24 @@ export function LeadDrawer({
             <div className="flex items-center justify-center py-16 text-sm text-muted">
               <Loader2 className="mr-2 h-4 w-4 animate-spin text-primary" />
               Загружаем карточку заявки...
+            </div>
+          ) : notFound && !lead ? (
+            <div
+              data-testid="lead-not-found"
+              className="flex flex-col items-center gap-3 py-16 text-center"
+            >
+              <SearchX className="h-8 w-8 text-muted" />
+              <div className="text-base font-semibold text-ink">
+                Заявка не найдена
+              </div>
+              <p className="max-w-sm text-sm text-muted">
+                Заявки <span className="font-mono">{leadId}</span> нет среди заявок
+                вашей клиники: она удалена, в
+                ссылке опечатка или заявка принадлежит другой клинике.
+              </p>
+              <Button variant="outline" size="sm" onClick={onClose}>
+                К списку заявок
+              </Button>
             </div>
           ) : error && !lead ? (
             <div className="flex items-start gap-2 rounded-md border border-danger-border bg-danger-bg p-3 text-sm text-danger-strong">

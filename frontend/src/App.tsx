@@ -18,7 +18,7 @@ import {
 } from "@/lib/api";
 import { useNotificationReadState } from "@/lib/notificationReadState";
 import { subscribeRealtimeEvents } from "@/lib/realtime";
-import { useAppRouter } from "@/lib/router";
+import { buildPath, isSafeInternalPath, useAppRouter } from "@/lib/router";
 import {
   CHANNELS,
   type HealthReport,
@@ -28,6 +28,13 @@ import {
   type SystemNotification,
   type UserProfile,
 } from "@/types/crm";
+
+/** Where to land after login: the deep link the user opened, or the role's home section. */
+function postLoginPath(user: UserProfile): string {
+  const next = new URLSearchParams(window.location.search).get("next");
+  if (isSafeInternalPath(next)) return next;
+  return user.role === "topmd_team" ? "/tasks" : "/leads";
+}
 
 interface LiveToast {
   id: string;
@@ -106,14 +113,15 @@ export function App() {
         const currentUser = meResult.value;
         setUser(currentUser);
         if (window.location.pathname === "/login" || window.location.pathname === "/") {
-          navigate(currentUser.role === "topmd_team" ? "/tasks" : "/leads", {
-            replace: true,
-          });
+          navigate(postLoginPath(currentUser), { replace: true });
         }
       } else {
         setUser(null);
-        if (window.location.pathname !== "/login") {
-          navigate("/login", { replace: true });
+        const { pathname, search } = window.location;
+        if (pathname !== "/login") {
+          // Keep the deep link (/leads/L-1041?view=list) to return to it after login.
+          const next = pathname === "/" ? null : `${pathname}${search}`;
+          navigate(buildPath(["login"], { next }), { replace: true });
         }
       }
 
@@ -258,9 +266,7 @@ export function App() {
   const handleLoginSuccess = (loggedInUser: UserProfile) => {
     setUser(loggedInUser);
     setSearchQuery("");
-    navigate(loggedInUser.role === "topmd_team" ? "/tasks" : "/leads", {
-      replace: true,
-    });
+    navigate(postLoginPath(loggedInUser), { replace: true });
   };
 
   const handleLogout = async () => {

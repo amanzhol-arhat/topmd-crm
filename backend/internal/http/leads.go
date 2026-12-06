@@ -82,18 +82,13 @@ func (h *leadHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	leadID, err := service.ParseUUID(chi.URLParam(r, "id"))
-	if err != nil {
-		writeServiceError(w, err)
-		return
-	}
-
 	requestedOrgID := ""
 	if principal.Role == service.RoleTopMDSupport {
 		requestedOrgID = r.URL.Query().Get("organization_id")
 	}
 
-	detail, err := h.svc.GetLead(r.Context(), principal, leadID, requestedOrgID)
+	// {id} accepts either the lead UUID or its code (L-1041) for deep links.
+	detail, err := h.svc.GetLeadByRef(r.Context(), principal, chi.URLParam(r, "id"), requestedOrgID)
 	if err != nil {
 		writeServiceError(w, err)
 		return

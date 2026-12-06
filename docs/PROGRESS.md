@@ -2,6 +2,14 @@
 
 > После завершения каждого тикета дописывайте короткую запись сверху: дата, тикет, что сделано и какие файлы затронуты (см. `AGENTS.md`).
 
+## 2026-12-06 — CRM-25 (TOP-29): Ссылки на заявки и состояние экрана в адресе страницы
+- **Frontend роутер (`frontend/src/lib/router.ts`):** общий стор адреса на `useSyncExternalStore` + `history.pushState` (без новых библиотек); `parseRoute` возвращает вложенные `params` (`/leads/L-1041` → `["L-1041"]`) для будущих `/contacts/:id`, `/tasks/:id`; `buildPath`, `isSafeInternalPath`; «назад»/«вперёд» через `popstate`.
+- **Заявки (`LeadsPage.tsx`, `LeadDrawer.tsx`):** `/leads/:code` открывает карточку, закрытие возвращает на `/leads` с сохранением query; вид (`view=list`), канал (`channel=wa`) и клиника поддержки (`org=`) хранятся в адресе и переживают перезагрузку. Для чужой/несуществующей заявки карточка показывает «Заявка не найдена» с кнопкой «К списку заявок».
+- **Вход (`App.tsx`):** неавторизованный пользователь по ссылке попадает на `/login?next=…` и после входа возвращается на исходную ссылку (внешние `next` игнорируются).
+- **Backend (`backend/internal/service/leads.go`, `backend/internal/http/leads.go`):** `GET /api/leads/{id}` принимает UUID или код заявки (`GetLeadByRef`, существующий sqlc-запрос `GetLeadByCode` с фильтром по `organization_id`); чужая клиника → `404`. Схема БД не менялась.
+- **Тесты:** `backend/internal/http/leads_test.go` (код своей/чужой клиники, поддержка с маскированием PII, `support_access=false`, `topmd_team` → `403`); `frontend/src/lib/router.test.ts`, `LeadsPage.test.tsx` (ссылка, назад/вперёд, query, «не найдено»), `App.test.tsx` (ссылка через вход, защита от внешнего `next`).
+- **Документация:** `docs/CONTRACTS.md` — §2 таблица, §2.3 `GET /api/leads/{id}`, новый §2.7 «Адреса страниц фронтенда».
+
 ## 2026-12-06 — CRM-24 (TOP-28): Редизайн под лендинг topmdhealth.com — семантические дизайн-токены и новая палитра
 - **Токенизация (`frontend/src/index.css`, `frontend/src/types/crm.ts`, все 20 компонентов в `frontend/src/`):**
   - Все вбитые hex-цвета (`576+` вхождений в `.tsx` и константы в `types/crm.ts`) вынесены в единый блок Tailwind v4 `@theme` в `frontend/src/index.css` (`primary`, `sidebar`, `page`, `surface`, `surface-subtle`, `default`, `divider`, `ink`, `body`, `muted`, `success`/`warning`/`danger`, этапы канбана `stage-*`, каналы `ch-*`, статусы проектов `proj-*` и диалогов `dlg-*`). В `.tsx`/`.ts` осталось `0` вбитых hex-цветов; перекраска всей CRM теперь делается правкой одного файла `frontend/src/index.css`.

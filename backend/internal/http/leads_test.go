@@ -185,6 +185,17 @@ func (s *fakeLeadStore) GetLeadByID(_ context.Context, arg sqlc.GetLeadByIDParam
 	return l, nil
 }
 
+func (s *fakeLeadStore) GetLeadByCode(_ context.Context, arg sqlc.GetLeadByCodeParams) (sqlc.Lead, error) {
+	s.leadMu.Lock()
+	defer s.leadMu.Unlock()
+	for _, l := range s.leads {
+		if l.OrganizationID == arg.OrganizationID && l.Code == arg.Code {
+			return l, nil
+		}
+	}
+	return sqlc.Lead{}, pgx.ErrNoRows
+}
+
 func (s *fakeLeadStore) GetLeadWithContactByID(_ context.Context, arg sqlc.GetLeadWithContactByIDParams) (sqlc.GetLeadWithContactByIDRow, error) {
 	s.leadMu.Lock()
 	defer s.leadMu.Unlock()
@@ -787,6 +798,17 @@ func TestLeadsAPI_TenantIsolationAndRBACPIIMasking(t *testing.T) {
 		{"topmd_support forbidden on POST /take", supportCookie, http.MethodPost, "/api/leads/" + rakhatLeadID + "/take", "", http.StatusForbidden},
 		{"topmd_support forbidden on support_access=false org", supportCookie, http.MethodGet, "/api/leads?organization_id=ndda_locked", "", http.StatusForbidden},
 		{"topmd_support 404 on lead from support_access=false org", supportCookie, http.MethodGet, "/api/leads/" + lockedLeadID, "", http.StatusNotFound},
+		// Deep links /leads/L-1041: {id} also accepts the lead code, scoped to the caller's tenant.
+		{"rakhat GET own lead by code", rakhatCookie, http.MethodGet, "/api/leads/L-1041", "", http.StatusOK},
+		{"rakhat GET own lead by lower-case code", rakhatCookie, http.MethodGet, "/api/leads/l-1041", "", http.StatusOK},
+		{"rakhat cannot GET ndda lead by code", rakhatCookie, http.MethodGet, "/api/leads/L-1026", "", http.StatusNotFound},
+		{"ndda cannot GET rakhat lead by code", nddaCookie, http.MethodGet, "/api/leads/L-1041", "", http.StatusNotFound},
+		{"rakhat GET unknown code", rakhatCookie, http.MethodGet, "/api/leads/L-9999", "", http.StatusNotFound},
+		{"rakhat GET garbage ref", rakhatCookie, http.MethodGet, "/api/leads/not-a-lead", "", http.StatusNotFound},
+		{"topmd_team forbidden on GET lead by code", teamCookie, http.MethodGet, "/api/leads/L-1041", "", http.StatusForbidden},
+		{"topmd_support GET lead by code", supportCookie, http.MethodGet, "/api/leads/L-1041", "", http.StatusOK},
+		{"topmd_support 404 on code from support_access=false org", supportCookie, http.MethodGet, "/api/leads/L-1025", "", http.StatusNotFound},
+		{"rakhat cannot PATCH by code (UUID only)", rakhatCookie, http.MethodPatch, "/api/leads/L-1041", `{"status":"work"}`, http.StatusBadRequest},
 	}
 
 	for _, tc := range cases {
@@ -835,6 +857,22 @@ func TestLeadsAPI_TenantIsolationAndRBACPIIMasking(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "Айгуль") || strings.Contains(rec.Body.String(), "77015550134") {
 		t.Fatalf("raw PII leaked in topmd_support lead response: %s", rec.Body.String())
+	}
+
+	// The code-based deep link must return the same masked payload for topmd_support.
+	reqByCode := httptest.NewRequest(http.MethodGet, "/api/leads/L-1041", nil)
+	reqByCode.AddCookie(supportCookie)
+	recByCode := httptest.NewRecorder()
+	router.ServeHTTP(recByCode, reqByCode)
+	var detailByCode service.LeadDetailDTO
+	if err := json.NewDecoder(recByCode.Body).Decode(&detailByCode); err != nil {
+		t.Fatalf("decode support lead by code: %v", err)
+	}
+	if detailByCode.ID != rakhatLeadID || !detailByCode.Contact.PIIMasked {
+		t.Fatalf("support GET by code: id=%q pii_masked=%v, want %q/true", detailByCode.ID, detailByCode.Contact.PIIMasked, rakhatLeadID)
+	}
+	if strings.Contains(recByCode.Body.String(), "77015550134") {
+		t.Fatalf("raw phone leaked in support lead-by-code response")
 	}
 
 	// PII search oracle prevention: support searching by patient real name gets 0 results.
