@@ -716,15 +716,18 @@ func TestSSE_TenantIsolationAndSupportPIIMasking(t *testing.T) {
 		"message":          "Вопрос для NDDA",
 	})
 
-	// Step 2: Fire webhook for Rakhat.
+	// Step 2: Fire webhook for Rakhat with PII across name, phone, @ig, external_chat_id, need, and message body.
 	postWebhook(map[string]any{
 		"event_id":         "evt-rakhat-isolated-1",
 		"organization_id":  "rakhat",
 		"channel":          "wa",
-		"external_chat_id": "rakhat-chat-1",
+		"external_chat_id": "wa-77015550134",
 		"display_name":     "Айгуль Нурланова",
 		"phone":            "+77015550134",
-		"message":          "Запишите к кардиологу",
+		"ig_username":      "@aigul_kz",
+		"message":          "Здравствуйте, я Айгуль, мой номер +7 (701) 555-01-34 и инста @aigul_kz",
+		"need":             "Айгуль просит запись к кардиологу, тел 8 707 999 88 77",
+		"escalate":         true,
 	})
 
 	// NDDA stream MUST receive only ndda event.
@@ -748,15 +751,42 @@ func TestSSE_TenantIsolationAndSupportPIIMasking(t *testing.T) {
 		t.Fatalf("unexpected rakhat frame: %+v", rakhatFrame)
 	}
 
-	// Support stream on rakhat MUST receive PII-masked payload (no raw name/phone!).
-	supFrame, err := readSSEFrame(supportReader)
-	if err != nil {
-		t.Fatalf("read support frame: %v", err)
+	// Support stream on rakhat MUST receive strictly PII-masked payloads across ALL 3 event types
+	// (lead.created, dialog.message, dialog.state_changed) — zero raw name/phone/@ig/external_chat_id!
+	forbiddenPII := []string{
+		"Айгуль", "Нурланова", "+77015550134", "77015550134", "wa-77015550134",
+		"(701) 555-01-34", "707 999 88 77", "@aigul_kz", "aigul_kz",
 	}
-	if strings.Contains(supFrame.Data, "Айгуль Нурланова") || strings.Contains(supFrame.Data, "+77015550134") {
-		t.Fatalf("PII LEAK: support SSE stream contained unmasked PII: %s", supFrame.Data)
+	wantEvents := []string{
+		service.EventLeadCreated,
+		service.EventDialogMessage,
+		service.EventDialogStateChanged,
 	}
-	if !strings.Contains(supFrame.Data, "+7 ••• ••• 0134") || !strings.Contains(supFrame.Data, `"pii_masked":true`) {
-		t.Fatalf("expected masked phone & pii_masked=true in support SSE frame: %s", supFrame.Data)
+	for _, wantEv := range wantEvents {
+		supFrame, err := readSSEFrame(supportReader)
+		if err != nil {
+			t.Fatalf("read support frame (%s): %v", wantEv, err)
+		}
+		if supFrame.Event != wantEv {
+			t.Fatalf("support SSE event = %q, want %q (data: %s)", supFrame.Event, wantEv, supFrame.Data)
+		}
+		for _, leak := range forbiddenPII {
+			if strings.Contains(supFrame.Data, leak) {
+				t.Fatalf("PII LEAK (%s): support SSE stream contained unmasked %q: %s", wantEv, leak, supFrame.Data)
+			}
+		}
+		if !strings.Contains(supFrame.Data, `"pii_masked":true`) {
+			t.Fatalf("expected pii_masked=true in support SSE frame (%s): %s", wantEv, supFrame.Data)
+		}
+		switch wantEv {
+		case service.EventLeadCreated:
+			if !strings.Contains(supFrame.Data, "+7 ••• ••• 0134") {
+				t.Fatalf("expected masked phone in lead.created frame: %s", supFrame.Data)
+			}
+		case service.EventDialogMessage, service.EventDialogStateChanged:
+			if !strings.Contains(supFrame.Data, `"external_chat_id":"wa:••••"`) {
+				t.Fatalf("expected masked external_chat_id in %s frame: %s", wantEv, supFrame.Data)
+			}
+		}
 	}
 }

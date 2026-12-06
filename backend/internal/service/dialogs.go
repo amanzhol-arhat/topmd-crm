@@ -331,7 +331,7 @@ func (s *DialogService) GetDialogMessages(
 
 	msgDTOs := make([]DialogMessageDTO, 0, len(msgs))
 	for _, m := range msgs {
-		msgDTOs = append(msgDTOs, mapDialogMessageToDTO(m, rawContact, maskPII))
+		msgDTOs = append(msgDTOs, mapDialogMessageToDTO(m, rawContact, row.Channel, row.ExternalChatID, maskPII))
 	}
 
 	return DialogMessagesResponse{
@@ -586,7 +586,7 @@ func (s *DialogService) SendDialogMessage(
 	}
 
 	dialogDTO := mapDialogRowToDTO(dialogGetRowFields(updatedRow), false)
-	msgDTO := mapDialogMessageToDTO(createdMsg, sqlc.Contact{}, false)
+	msgDTO := mapDialogMessageToDTO(createdMsg, sqlc.Contact{}, updatedRow.Channel, updatedRow.ExternalChatID, false)
 
 	s.publishDialogMessage(ctx, dialogDTO, msgDTO)
 
@@ -1012,9 +1012,14 @@ func mapDialogRowToDTO(r dialogJoinFields, maskPII bool) DialogItemDTO {
 	leadNeed := derefString(r.LeadNeed)
 
 	if maskPII {
-		externalChatID = r.Channel + ":••••"
+		rawChatID := strings.TrimSpace(r.ExternalChatID)
+		externalChatID = MaskExternalChatID(r.Channel)
 		lastMessage = redactContactPIIFromText(lastMessage, rawContact)
 		leadNeed = redactContactPIIFromText(leadNeed, rawContact)
+		if len([]rune(rawChatID)) >= 3 {
+			lastMessage = replaceCaseInsensitive(lastMessage, rawChatID, externalChatID)
+			leadNeed = replaceCaseInsensitive(leadNeed, rawChatID, externalChatID)
+		}
 	}
 
 	var lastMessageAt time.Time
@@ -1039,10 +1044,13 @@ func mapDialogRowToDTO(r dialogJoinFields, maskPII bool) DialogItemDTO {
 	}
 }
 
-func mapDialogMessageToDTO(m sqlc.Message, rawContact sqlc.Contact, maskPII bool) DialogMessageDTO {
+func mapDialogMessageToDTO(m sqlc.Message, rawContact sqlc.Contact, channel, rawExternalChatID string, maskPII bool) DialogMessageDTO {
 	body := m.Body
 	if maskPII {
 		body = redactContactPIIFromText(body, rawContact)
+		if trimmed := strings.TrimSpace(rawExternalChatID); len([]rune(trimmed)) >= 3 {
+			body = replaceCaseInsensitive(body, trimmed, MaskExternalChatID(channel))
+		}
 	}
 	var createdAt time.Time
 	if m.CreatedAt.Valid {

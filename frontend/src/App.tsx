@@ -1,5 +1,5 @@
 import { Bell, Loader2, X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { LoginPage } from "@/components/auth/LoginPage";
 import { DialogsPage } from "@/components/dialogs/DialogsPage";
 import { AppShell } from "@/components/layout/AppShell";
@@ -24,6 +24,7 @@ import {
   type NavBadges,
   type NavSectionId,
   type RealtimeEvent,
+  type SystemNotification,
   type UserProfile,
 } from "@/types/crm";
 
@@ -57,6 +58,32 @@ export function App() {
   const [liveToasts, setLiveToasts] = useState<LiveToast[]>([]);
 
   const isDemoSource = health?.source === "fixtures";
+
+  const systemNotifications = useMemo<SystemNotification[]>(() => {
+    if (!health || health.status === "ok") {
+      return [];
+    }
+    const alerts: SystemNotification[] = [];
+    for (const [depName, dep] of Object.entries(health.dependencies ?? {})) {
+      if (dep.status !== "ok") {
+        alerts.push({
+          id: `health-${depName}`,
+          level: "error",
+          title: `Сбой сервиса: ${depName}`,
+          detail: dep.error || "Зависимость недоступна",
+        });
+      }
+    }
+    if (alerts.length === 0) {
+      alerts.push({
+        id: "health-degraded",
+        level: "error",
+        title: "Сбой системного сервиса",
+        detail: `Статус сервера: ${health.status}`,
+      });
+    }
+    return alerts;
+  }, [health]);
 
   useEffect(() => {
     let active = true;
@@ -140,6 +167,9 @@ export function App() {
       setLiveToasts([]);
       return;
     }
+    if (user.role === "topmd_support") {
+      setLiveToasts([]);
+    }
     void loadBadges(user);
   }, [user, loadBadges]);
 
@@ -155,13 +185,16 @@ export function App() {
       return;
     }
 
+    const isSupport = user.role === "topmd_support";
+
     const handleRealtimeEvent = (ev: RealtimeEvent) => {
       if (ev.type === "lead.created" || ev.type === "lead.updated") {
         setRealtimeTick((v) => v + 1);
         setLastUpdatedLeadId(ev.payload.lead_id);
         void loadBadges(user);
 
-        if (ev.type === "lead.created") {
+        // Routine clinic lead notifications are silenced for topmd_support.
+        if (!isSupport && ev.type === "lead.created") {
           const chLabel = CHANNELS[ev.payload.channel]?.label ?? ev.payload.channel;
           const who = ev.payload.contact_name || "Новый пациент";
           pushToast(
@@ -180,7 +213,8 @@ export function App() {
         if (ev.payload.lead_id) {
           setLastUpdatedLeadId(ev.payload.lead_id);
         }
-        if (ev.payload.sender_type !== "operator") {
+        // Routine clinic message notifications are silenced for topmd_support.
+        if (!isSupport && ev.payload.sender_type !== "operator") {
           const chLabel = CHANNELS[ev.payload.channel]?.label ?? ev.payload.channel;
           const who = ev.payload.contact_name || ev.payload.lead_code || "Диалог";
           pushToast(
@@ -200,12 +234,14 @@ export function App() {
             ...prev,
             needOperatorDialogs: prev.needOperatorDialogs + 1,
           }));
-          const who = ev.payload.contact_name || ev.payload.lead_code || "Диалог";
-          pushToast(
-            ev.id,
-            "Нужен оператор",
-            `${who} — диалог передан оператору`,
-          );
+          if (!isSupport) {
+            const who = ev.payload.contact_name || ev.payload.lead_code || "Диалог";
+            pushToast(
+              ev.id,
+              "Нужен оператор",
+              `${who} — диалог передан оператору`,
+            );
+          }
         }
         void loadBadges(user);
       }
@@ -287,6 +323,7 @@ export function App() {
       activeSection={section}
       onSelectSection={handleSelectSection}
       badges={badges}
+      systemNotifications={systemNotifications}
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}
       isDemoSource={isDemoSource}

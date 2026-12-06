@@ -116,6 +116,15 @@ func MaskIGUsername(handle *string) *string {
 	return &masked
 }
 
+// MaskExternalChatID masks a channel-specific external chat identifier (which may contain a phone or @handle).
+func MaskExternalChatID(channel string) string {
+	ch := strings.TrimSpace(channel)
+	if ch == "" {
+		return "••••"
+	}
+	return ch + ":••••"
+}
+
 func extractLast4Digits(s string) string {
 	digits := make([]rune, 0, len(s))
 	for _, r := range s {

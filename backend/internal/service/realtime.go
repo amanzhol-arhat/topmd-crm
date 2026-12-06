@@ -238,7 +238,11 @@ func (s *RealtimeService) Subscribe(
 				continue
 			}
 			if maskPII {
-				ev = maskRealtimeEventPII(ev)
+				maskedEv, ok := maskRealtimeEventPII(ev)
+				if !ok {
+					continue
+				}
+				ev = maskedEv
 			}
 			select {
 			case out <- ev:
@@ -252,12 +256,12 @@ func (s *RealtimeService) Subscribe(
 	return orgID, out, rawUnsub, nil
 }
 
-func maskRealtimeEventPII(ev RealtimeEvent) RealtimeEvent {
+func maskRealtimeEventPII(ev RealtimeEvent) (RealtimeEvent, bool) {
 	switch ev.Type {
 	case EventLeadCreated, EventLeadUpdated:
 		var p LeadRealtimePayload
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
-			return ev
+			return RealtimeEvent{}, false
 		}
 		contact := sqlc.Contact{
 			DisplayName: p.ContactName,
@@ -268,48 +272,62 @@ func maskRealtimeEventPII(ev RealtimeEvent) RealtimeEvent {
 		p.ContactPhone = MaskPhone(p.ContactPhone)
 		p.ContactIG = MaskIGUsername(p.ContactIG)
 		p.Need = redactContactPIIFromText(p.Need, contact)
+		p.LeadType = redactContactPIIFromText(p.LeadType, contact)
 		p.PIIMasked = true
-		if b, err := json.Marshal(p); err == nil {
-			ev.Payload = b
+		b, err := json.Marshal(p)
+		if err != nil {
+			return RealtimeEvent{}, false
 		}
-		return ev
+		ev.Payload = b
+		return ev, true
 
 	case EventDialogMessage:
 		var p DialogMessageRealtimePayload
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
-			return ev
+			return RealtimeEvent{}, false
 		}
 		contact := sqlc.Contact{
 			DisplayName: p.ContactName,
 			Phone:       p.ContactPhone,
 			IgUsername:  p.ContactIG,
 		}
+		rawChatID := strings.TrimSpace(p.ExternalChatID)
+		p.ExternalChatID = MaskExternalChatID(p.Channel)
 		p.ContactName = MaskDisplayName(p.ContactPhone)
 		p.ContactPhone = MaskPhone(p.ContactPhone)
 		p.ContactIG = MaskIGUsername(p.ContactIG)
 		p.Body = redactContactPIIFromText(p.Body, contact)
-		p.PIIMasked = true
-		if b, err := json.Marshal(p); err == nil {
-			ev.Payload = b
+		if len([]rune(rawChatID)) >= 3 {
+			p.Body = replaceCaseInsensitive(p.Body, rawChatID, p.ExternalChatID)
 		}
-		return ev
+		p.PIIMasked = true
+		b, err := json.Marshal(p)
+		if err != nil {
+			return RealtimeEvent{}, false
+		}
+		ev.Payload = b
+		return ev, true
 
 	case EventDialogStateChanged:
 		var p DialogStateRealtimePayload
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
-			return ev
+			return RealtimeEvent{}, false
 		}
-		if p.ContactName != "" {
+		p.ExternalChatID = MaskExternalChatID(p.Channel)
+		if strings.TrimSpace(p.ContactName) != "" {
 			p.ContactName = MaskDisplayName(nil)
 		}
 		p.PIIMasked = true
-		if b, err := json.Marshal(p); err == nil {
-			ev.Payload = b
+		b, err := json.Marshal(p)
+		if err != nil {
+			return RealtimeEvent{}, false
 		}
-		return ev
+		ev.Payload = b
+		return ev, true
 
 	default:
-		return ev
+		// Fail-closed: never stream unknown unmasked event types to topmd_support.
+		return RealtimeEvent{}, false
 	}
 }
 

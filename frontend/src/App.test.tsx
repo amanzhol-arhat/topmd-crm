@@ -328,4 +328,250 @@ describe("App shell, login, navigation badges and v2 placeholders", () => {
 
     vi.unstubAllGlobals();
   });
+
+  it("silences routine clinic bell notifications and SSE toasts for topmd_support without leaking PII", async () => {
+    const SUPPORT_USER = {
+      id: "00000000-0000-4000-8000-000000000105",
+      organization_id: "topmd_internal",
+      organization_name: "TopMD",
+      email: "support@topmd.kz",
+      full_name: "Поддержка TopMD (Алишер)",
+      role: "topmd_support",
+      pii_masked: true,
+    };
+
+    const MASKED_LEADS_RESPONSE = {
+      ...DEMO_LEADS_RESPONSE,
+      items: [
+        {
+          ...DEMO_LEADS_RESPONSE.items[0],
+          contact: {
+            ...DEMO_LEADS_RESPONSE.items[0].contact,
+            display_name: "Пациент …0134",
+            phone: "+7 ••• ••• 0134",
+            pii_masked: true,
+          },
+        },
+      ],
+    };
+
+    const listeners = new Map<string, Set<(e: Event) => void>>();
+
+    class SupportMockEventSource {
+      static lastUrl = "";
+      closed = false;
+
+      constructor(url: string) {
+        SupportMockEventSource.lastUrl = url;
+      }
+
+      addEventListener(type: string, fn: (e: Event) => void) {
+        if (!listeners.has(type)) {
+          listeners.set(type, new Set());
+        }
+        listeners.get(type)?.add(fn);
+      }
+
+      removeEventListener(type: string, fn: (e: Event) => void) {
+        listeners.get(type)?.delete(fn);
+      }
+
+      close() {
+        this.closed = true;
+      }
+    }
+
+    vi.stubGlobal("EventSource", SupportMockEventSource);
+
+    let leadsCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/healthz") {
+        return jsonResponse({
+          status: "ok",
+          source: "fixtures",
+          timestamp: "2026-12-06T00:00:00Z",
+          dependencies: {
+            postgres: { status: "ok" },
+            valkey: { status: "ok" },
+          },
+        });
+      }
+      if (url === "/api/auth/me") {
+        return jsonResponse({ user: SUPPORT_USER });
+      }
+      if (url.startsWith("/api/leads")) {
+        leadsCalls++;
+        return jsonResponse(MASKED_LEADS_RESPONSE);
+      }
+      if (url.startsWith("/api/dialogs")) {
+        return jsonResponse({ items: [{ id: "d-1" }], need_operator_count: 1 });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("leads-kanban")).toBeInTheDocument();
+    });
+
+    // Bell badge must be hidden for topmd_support when there are no system errors
+    // (routine clinic leads/dialogs counts must NOT trigger support notifications).
+    expect(
+      screen.queryByTestId("notifications-bell-badge"),
+    ).not.toBeInTheDocument();
+
+    // Open bell popover: must show empty system notifications, no routine clinic noise, no PII.
+    fireEvent.click(screen.getByTestId("notifications-bell"));
+    const popover = screen.getByTestId("notifications-popover");
+    expect(popover).toHaveTextContent("Системные уведомления");
+    expect(popover).toHaveTextContent("Системных уведомлений нет");
+    expect(popover).not.toHaveTextContent("Новые заявки");
+    expect(popover).not.toHaveTextContent("Диалоги: нужен оператор");
+    expect(popover).not.toHaveTextContent("Айгуль Нурланова");
+    expect(popover).not.toHaveTextContent("+77015550134");
+
+    const callsBeforeSSE = leadsCalls;
+
+    // Emit routine clinic SSE events (lead.created, dialog.message, dialog.state_changed).
+    const eventsToEmit = [
+      {
+        type: "lead.created",
+        data: JSON.stringify({
+          id: "evt-sup-1",
+          type: "lead.created",
+          organization_id: "rakhat",
+          occurred_at: "2026-12-06T00:10:00Z",
+          payload: {
+            lead_id: "00000000-0000-4000-8000-000000000499",
+            code: "L-1042",
+            channel: "wa",
+            lead_type: "Запись",
+            status: "new",
+            need: "Консультация терапевта",
+            amount_kzt: 15000,
+            assignee_label: "Бот",
+            contact_name: "Пациент …0134",
+            contact_phone: "+7 ••• ••• 0134",
+            pii_masked: true,
+          },
+        }),
+      },
+      {
+        type: "dialog.message",
+        data: JSON.stringify({
+          id: "evt-sup-2",
+          type: "dialog.message",
+          organization_id: "rakhat",
+          occurred_at: "2026-12-06T00:11:00Z",
+          payload: {
+            dialog_id: "00000000-0000-4000-8000-000000000601",
+            channel: "wa",
+            external_chat_id: "wa:••••",
+            state: "need_operator",
+            message_id: "m-sup-1",
+            sender_type: "patient",
+            body: "Здравствуйте, хочу записаться",
+            contact_name: "Пациент …0134",
+            pii_masked: true,
+          },
+        }),
+      },
+      {
+        type: "dialog.state_changed",
+        data: JSON.stringify({
+          id: "evt-sup-3",
+          type: "dialog.state_changed",
+          organization_id: "rakhat",
+          occurred_at: "2026-12-06T00:12:00Z",
+          payload: {
+            dialog_id: "00000000-0000-4000-8000-000000000601",
+            channel: "wa",
+            external_chat_id: "wa:••••",
+            previous_state: "bot",
+            state: "need_operator",
+            contact_name: "Пациент …",
+            pii_masked: true,
+          },
+        }),
+      },
+    ];
+
+    act(() => {
+      for (const ev of eventsToEmit) {
+        for (const fn of listeners.get(ev.type) ?? []) {
+          fn(new MessageEvent(ev.type, { data: ev.data }));
+        }
+      }
+    });
+
+    // Data still refreshes live via SSE, but ZERO toasts and ZERO bell notifications appear.
+    await waitFor(() => {
+      expect(leadsCalls).toBeGreaterThan(callsBeforeSSE);
+    });
+    expect(screen.queryByTestId("live-toast")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("notifications-bell-badge"),
+    ).not.toBeInTheDocument();
+
+    vi.unstubAllGlobals();
+  });
+
+  it("shows only system error alerts in bell for topmd_support when a dependency is degraded", async () => {
+    const SUPPORT_USER = {
+      id: "00000000-0000-4000-8000-000000000105",
+      organization_id: "topmd_internal",
+      organization_name: "TopMD",
+      email: "support@topmd.kz",
+      full_name: "Поддержка TopMD (Алишер)",
+      role: "topmd_support",
+      pii_masked: true,
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/healthz") {
+        return jsonResponse({
+          status: "degraded",
+          source: "fixtures",
+          timestamp: "2026-12-06T00:00:00Z",
+          dependencies: {
+            postgres: { status: "ok" },
+            valkey: { status: "error", error: "connection refused" },
+          },
+        });
+      }
+      if (url === "/api/auth/me") {
+        return jsonResponse({ user: SUPPORT_USER });
+      }
+      if (url.startsWith("/api/leads")) {
+        return jsonResponse(DEMO_LEADS_RESPONSE);
+      }
+      if (url.startsWith("/api/dialogs")) {
+        return jsonResponse({ items: [{ id: "d-1" }], need_operator_count: 1 });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("notifications-bell-badge")).toHaveTextContent(
+        "1",
+      );
+    });
+
+    fireEvent.click(screen.getByTestId("notifications-bell"));
+    const popover = screen.getByTestId("notifications-popover");
+    expect(popover).toHaveTextContent("Сбой сервиса: valkey");
+    expect(popover).not.toHaveTextContent("Новые заявки");
+    expect(popover).not.toHaveTextContent("Диалоги: нужен оператор");
+
+    vi.unstubAllGlobals();
+  });
 });

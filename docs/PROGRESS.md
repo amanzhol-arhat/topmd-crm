@@ -2,6 +2,23 @@
 
 > После завершения каждого тикета дописывайте короткую запись сверху: дата, тикет, что сделано и какие файлы затронуты (см. `AGENTS.md`).
 
+## 2026-12-06 — CRM-12 (TOP-16): Строгий PII Masking в SSE и фильтрация уведомлений для `topmd_support`
+- **Backend (SSE и PII Masking, без изменений схемы БД):**
+  - `backend/internal/service/contacts.go` — вынесен общий хелпер `MaskExternalChatID(channel)` (`<channel>:••••`).
+  - `backend/internal/service/realtime.go` — усилен `maskRealtimeEventPII` для `topmd_support`: добавлено обязательное маскирование `external_chat_id` в `dialog.message` и `dialog.state_changed`, редактирование упоминаний `external_chat_id` в `body` и `lead_type`, а также **fail-closed** отбрасывание неизвестных типов событий и невалидных JSON-payload (никогда не пробрасываются сырые данные).
+  - `backend/internal/service/leads.go`, `backend/internal/service/dialogs.go` — усилена функция `redactContactPIIFromText` (форматированные и произвольные телефоны РК/международные, `@handle`, email, регистронезависимые ФИО и части имени) и добавлено маскирование `lead_events.metadata` (`external_chat_id`, `need` и др.) при `masked = true`; `dialogs.go` переведён на `MaskExternalChatID` с редактированием `external_chat_id` в текстах сообщений.
+- **Frontend (уведомления и toast для `topmd_support`):**
+  - `frontend/src/types/crm.ts` — добавлен тип `SystemNotification` (только системные события без PII).
+  - `frontend/src/App.tsx` — отключены рутинные клиентские toast-уведомления (`lead.created`, `dialog.message`, `dialog.state_changed`) для `topmd_support` при сохранении живого обновления списков/экранов по SSE; добавлено формирование системных алертов из `/healthz` при деградации зависимостей.
+  - `frontend/src/components/layout/AppShell.tsx` — в колокольчике для `topmd_support` скрыты рутинные клиентские счётчики (`Новые заявки`, `Диалоги: нужен оператор`, `Просроченные задачи`), выводятся только системные ошибки либо пустое состояние «Системных уведомлений нет».
+- **Тесты и документация:**
+  - `backend/internal/service/realtime_test.go` (новый) — табличные тесты строгого PII Masking для `lead.created`, `dialog.message`, `dialog.state_changed`, fail-closed на битом/неизвестном событии и маскирования `lead_events.metadata`.
+  - `backend/internal/http/webhooks_test.go` — расширен `TestSSE_TenantIsolationAndSupportPIIMasking` проверкой всех 3 типов SSE-событий (`lead.created`, `dialog.message`, `dialog.state_changed`) на отсутствие утечек ФИО/телефонов/`@ig`/`external_chat_id`.
+  - `frontend/src/App.test.tsx` — добавлены тесты на отсутствие рутинных клиентских уведомлений/toast и PII для `topmd_support`, а также отображение системных ошибок в колокольчике.
+  - Обновлён `docs/CONTRACTS.md` (раздел `4.5. Realtime SSE`).
+- **Проверка:** `make check` — `0` ошибок (`sqlc generate && sqlc diff`, `check-tenancy.sh`, `check-no-raw-sql.sh`, `go test -race ./...`, `tsc --noEmit`, `vitest run`) + `cd frontend && npm run build`.
+- **Живое QA** (`topmd-crm-postgres` + `topmd-crm-valkey` + Go-сервер `CRM_SOURCE=fixtures` + `frontend/dist` + headless Chrome CDP, 7/7 проверок, `0` console/page errors, `0` утечек PII в SSE/DOM/логах): вход под `support@topmd.kz` (плашка `PII Masking`, колокольчик без счётчика и без клиентских пунктов), реальные Valkey SSE-кадры (`lead.created`, `dialog.message`, `dialog.state_changed`) со строгим маскированием и `external_chat_id: "wa:••••"`, живое обновление Канбана без F5 при `0` toast и `0` счётчике колокольчика, регрессия `operator@rakhat.kz` (колокольчик и live-toast работают штатно). БД и Valkey возвращены в чистый demo-seed.
+
 ## 2026-12-06 — CRM-9 (TOP-13): API и UI разделов «Задачи», «Проекты» и «Аналитика»
 - **SQL / sqlc (без миграций, схема БД не менялась):**
   - `backend/internal/db/queries/tasks.sql` — `ListTasksWithRefsByOrgAndScopes`, `GetTaskWithRefsByIDAndScopes` (LEFT JOIN `projects`/`leads` в той же `organization_id`), `UpdateTaskInScopes`, `ToggleTaskDoneInScopes` (фильтр `organization_id` + `scope = ANY(...)`).

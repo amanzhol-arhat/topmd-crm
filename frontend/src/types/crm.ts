@@ -463,6 +463,13 @@ export interface NavBadges {
   overdueTasks: number;
 }
 
+export interface SystemNotification {
+  id: string;
+  level: "error" | "warning" | "info";
+  title: string;
+  detail?: string;
+}
+
 export type RealtimeEventType =
   | "lead.created"
   | "lead.updated"

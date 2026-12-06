@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -1448,6 +1450,7 @@ func toLeadEventDTOsMasked(rows []sqlc.LeadEvent, c sqlc.Contact, masked bool) [
 		body := r.Body
 		if masked {
 			body = redactContactPIIFromText(body, c)
+			meta = redactLeadEventMetadataPII(meta, c)
 		}
 		out = append(out, LeadEventDTO{
 			ID:        FormatUUID(r.ID),
@@ -1461,6 +1464,26 @@ func toLeadEventDTOsMasked(rows []sqlc.LeadEvent, c sqlc.Contact, masked bool) [
 		})
 	}
 	return out
+}
+
+var (
+	piiPhoneCandidateRe = regexp.MustCompile(`\+?\d[\d\s\-().]{8,18}\d`)
+	piiEmailRe          = regexp.MustCompile(`(?i)\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b`)
+	piiHandleRe         = regexp.MustCompile(`(?i)@[a-z0-9._]{2,64}`)
+)
+
+var genericNameStopwords = map[string]struct{}{
+	"пациент":      {},
+	"пациентка":    {},
+	"новый":        {},
+	"новая":        {},
+	"клиент":       {},
+	"клиентка":     {},
+	"гость":        {},
+	"пользователь": {},
+	"неизвестный":  {},
+	"patient":      {},
+	"unknown":      {},
 }
 
 func redactContactPIIFromText(text string, c sqlc.Contact) string {
@@ -1477,19 +1500,231 @@ func redactContactPIIFromText(text string, c sqlc.Contact) string {
 		out = strings.ReplaceAll(out, rawPhone, maskedPhone)
 		if noPlus := strings.TrimPrefix(rawPhone, "+"); noPlus != rawPhone && len(noPlus) >= 7 {
 			out = strings.ReplaceAll(out, noPlus, maskedPhone)
+			if strings.HasPrefix(noPlus, "7") && len(noPlus) == 11 {
+				out = strings.ReplaceAll(out, "8"+noPlus[1:], maskedPhone)
+			}
 		}
 	}
+	out = redactPhonesInText(out)
+
 	if c.IgUsername != nil && strings.TrimSpace(*c.IgUsername) != "" {
 		maskedIG := "@••••"
 		if mi := MaskIGUsername(c.IgUsername); mi != nil {
 			maskedIG = *mi
 		}
 		rawIG := strings.TrimSpace(*c.IgUsername)
-		out = strings.ReplaceAll(out, rawIG, maskedIG)
-		out = strings.ReplaceAll(out, strings.ToLower(rawIG), maskedIG)
+		out = replaceCaseInsensitive(out, rawIG, maskedIG)
+		bare := strings.TrimPrefix(rawIG, "@")
+		if len([]rune(bare)) >= 3 {
+			out = replaceWordCaseInsensitive(out, bare, maskedIG)
+		}
 	}
+	out = piiEmailRe.ReplaceAllString(out, "••••@••••")
+	out = redactHandlesInText(out)
+
 	if name := strings.TrimSpace(c.DisplayName); name != "" {
-		out = strings.ReplaceAll(out, name, MaskDisplayName(c.Phone))
+		maskedName := MaskDisplayName(c.Phone)
+		out = replaceCaseInsensitive(out, name, maskedName)
+		for _, rawPart := range strings.Fields(name) {
+			part := strings.Trim(rawPart, ".,;:!?()\"'«»")
+			if len([]rune(part)) < 3 {
+				continue
+			}
+			if _, skip := genericNameStopwords[strings.ToLower(part)]; skip {
+				continue
+			}
+			out = replaceWordCaseInsensitive(out, part, maskedName)
+		}
 	}
 	return out
+}
+
+func redactPhonesInText(text string) string {
+	locs := piiPhoneCandidateRe.FindAllStringIndex(text, -1)
+	if len(locs) == 0 {
+		return text
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	last := 0
+	for _, loc := range locs {
+		start, end := loc[0], loc[1]
+		if start < last {
+			continue
+		}
+		if start > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(text[:start])
+			if unicode.IsLetter(prev) || unicode.IsDigit(prev) {
+				continue
+			}
+		}
+		if end < len(text) {
+			next, _ := utf8.DecodeRuneInString(text[end:])
+			if unicode.IsLetter(next) || unicode.IsDigit(next) {
+				continue
+			}
+		}
+		cand := text[start:end]
+		digits := extractDigits(cand)
+		isKZPhone := len(digits) == 11 && (digits[0] == '7' || digits[0] == '8')
+		isIntlPhone := strings.HasPrefix(cand, "+") && len(digits) >= 10 && len(digits) <= 15
+		if !isKZPhone && !isIntlPhone {
+			continue
+		}
+		masked := "+7 ••• ••• ••••"
+		if mp := MaskPhone(&cand); mp != nil {
+			masked = *mp
+		}
+		b.WriteString(text[last:start])
+		b.WriteString(masked)
+		last = end
+	}
+	if last == 0 {
+		return text
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+func redactHandlesInText(text string) string {
+	locs := piiHandleRe.FindAllStringIndex(text, -1)
+	if len(locs) == 0 {
+		return text
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	last := 0
+	for _, loc := range locs {
+		start, end := loc[0], loc[1]
+		if start < last {
+			continue
+		}
+		if start > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(text[:start])
+			if unicode.IsLetter(prev) || unicode.IsDigit(prev) || prev == '_' {
+				continue
+			}
+		}
+		b.WriteString(text[last:start])
+		b.WriteString("@••••")
+		last = end
+	}
+	if last == 0 {
+		return text
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+func extractDigits(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func replaceCaseInsensitive(text, needle, replacement string) string {
+	if text == "" || needle == "" {
+		return text
+	}
+	re, err := regexp.Compile("(?i)" + regexp.QuoteMeta(needle))
+	if err != nil {
+		return strings.ReplaceAll(text, needle, replacement)
+	}
+	return re.ReplaceAllString(text, replacement)
+}
+
+func replaceWordCaseInsensitive(text, word, replacement string) string {
+	if text == "" || word == "" {
+		return text
+	}
+	re, err := regexp.Compile("(?i)" + regexp.QuoteMeta(word))
+	if err != nil {
+		return text
+	}
+	locs := re.FindAllStringIndex(text, -1)
+	if len(locs) == 0 {
+		return text
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	last := 0
+	for _, loc := range locs {
+		start, end := loc[0], loc[1]
+		if start < last {
+			continue
+		}
+		if start > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(text[:start])
+			if unicode.IsLetter(prev) || unicode.IsDigit(prev) || prev == '_' {
+				continue
+			}
+		}
+		if end < len(text) {
+			next, _ := utf8.DecodeRuneInString(text[end:])
+			if unicode.IsLetter(next) || unicode.IsDigit(next) || next == '_' {
+				continue
+			}
+		}
+		b.WriteString(text[last:start])
+		b.WriteString(replacement)
+		last = end
+	}
+	if last == 0 {
+		return text
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+func redactLeadEventMetadataPII(raw json.RawMessage, c sqlc.Contact) json.RawMessage {
+	if len(raw) == 0 {
+		return json.RawMessage(`{}`)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return json.RawMessage(`{}`)
+	}
+	channel, _ := obj["channel"].(string)
+	redactMetadataMap(obj, channel, c)
+	encoded, err := json.Marshal(obj)
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return encoded
+}
+
+func redactMetadataMap(obj map[string]any, channel string, c sqlc.Contact) {
+	for k, v := range obj {
+		switch typed := v.(type) {
+		case string:
+			switch strings.ToLower(k) {
+			case "external_chat_id":
+				obj[k] = MaskExternalChatID(channel)
+			case "phone", "contact_phone":
+				if mp := MaskPhone(&typed); mp != nil {
+					obj[k] = *mp
+				} else {
+					obj[k] = ""
+				}
+			case "ig_username", "contact_ig":
+				if mi := MaskIGUsername(&typed); mi != nil {
+					obj[k] = *mi
+				} else {
+					obj[k] = ""
+				}
+			case "display_name", "contact_name":
+				if strings.TrimSpace(typed) != "" {
+					obj[k] = MaskDisplayName(c.Phone)
+				}
+			default:
+				obj[k] = redactContactPIIFromText(typed, c)
+			}
+		case map[string]any:
+			redactMetadataMap(typed, channel, c)
+		}
+	}
 }

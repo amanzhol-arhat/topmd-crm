@@ -549,7 +549,7 @@
 - **Транспорт:** `text/event-stream; charset=utf-8`, `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`, keepalive-комментарии `: keepalive` каждые 25 сек.
 - **Изоляция:** Valkey Pub/Sub канал `org:<organization_id>:events`.
   - Для `clinic_operator` / `clinic_admin` `organization_id` берётся **строго из JWT (`r.Context()`)**, query-параметр `?organization_id=` игнорируется.
-  - Для `topmd_support` допускается `?organization_id=<org>` только при `organizations.settings.support_access = true` (иначе `403`); все PII-поля в payload маскируются (`pii_masked: true`).
+  - Для `topmd_support` допускается `?organization_id=<org>` только при `organizations.settings.support_access = true` (иначе `403`); применяется **строгий fail-closed PII Masking** (`pii_masked: true`): маскируются `contact_name`, `contact_phone`, `contact_ig`, `external_chat_id` (`<channel>:••••`), редактируются ФИО/телефоны/`@ig`/email внутри `need`, `lead_type` и `body`; неизвестные или невалидные типы событий отбрасываются и никогда не уходят в поток. На UI для `topmd_support` рутинные клиентские уведомления (новые заявки, сообщения и переводы на оператора) отключены в колокольчике и toast — отображаются только системные ошибки (например, деградация зависимостей `/healthz`), при этом открытые экраны продолжают обновляться по SSE.
   - Для `topmd_team` возвращается `403 Forbidden`.
 - **Служебный кадр подключения:**
   ```text
