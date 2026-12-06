@@ -39,6 +39,16 @@ type Contact struct {
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 }
 
+type ContactEvent struct {
+	ID             pgtype.UUID        `json:"id"`
+	OrganizationID string             `json:"organization_id"`
+	ContactID      pgtype.UUID        `json:"contact_id"`
+	ActorID        pgtype.UUID        `json:"actor_id"`
+	Kind           string             `json:"kind"`
+	Changes        []byte             `json:"changes"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
 type Dialog struct {
 	ID             pgtype.UUID        `json:"id"`
 	OrganizationID string             `json:"organization_id"`
@@ -87,6 +97,8 @@ type Lead struct {
 	ExternalRef    *string            `json:"external_ref"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	CallbackAt     pgtype.Timestamptz `json:"callback_at"`
+	RefusalReason  *string            `json:"refusal_reason"`
 }
 
 type LeadEvent struct {

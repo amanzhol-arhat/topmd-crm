@@ -225,6 +225,29 @@ func (q *Queries) GetDialogWithContactByID(ctx context.Context, arg GetDialogWit
 	return i, err
 }
 
+const linkDialogLead = `-- name: LinkDialogLead :execrows
+UPDATE dialogs
+SET lead_id = $1
+WHERE id = $2
+  AND organization_id = $3
+  AND lead_id IS NULL
+`
+
+type LinkDialogLeadParams struct {
+	LeadID         pgtype.UUID `json:"lead_id"`
+	ID             pgtype.UUID `json:"id"`
+	OrganizationID string      `json:"organization_id"`
+}
+
+// CRM-19: привязка созданной из диалога заявки (только если у диалога ещё нет заявки).
+func (q *Queries) LinkDialogLead(ctx context.Context, arg LinkDialogLeadParams) (int64, error) {
+	result, err := q.db.Exec(ctx, linkDialogLead, arg.LeadID, arg.ID, arg.OrganizationID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const listDialogsByOrg = `-- name: ListDialogsByOrg :many
 SELECT id, organization_id, contact_id, lead_id, channel, external_chat_id, state, last_message, last_message_at
 FROM dialogs

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -25,9 +26,21 @@ type ContactStore interface {
 	GetOrganizationByID(ctx context.Context, id string) (sqlc.Organization, error)
 	ListOrganizations(ctx context.Context) ([]sqlc.Organization, error)
 	GetContactByID(ctx context.Context, arg sqlc.GetContactByIDParams) (sqlc.Contact, error)
-	ListContactsByOrg(ctx context.Context, organizationID string) ([]sqlc.Contact, error)
+	GetContactByIDForUpdate(ctx context.Context, arg sqlc.GetContactByIDForUpdateParams) (sqlc.Contact, error)
+	UpdateContact(ctx context.Context, arg sqlc.UpdateContactParams) (sqlc.Contact, error)
+	ListContactsWithStatsFiltered(ctx context.Context, arg sqlc.ListContactsWithStatsFilteredParams) ([]sqlc.ListContactsWithStatsFilteredRow, error)
+	ListLeadsByContact(ctx context.Context, arg sqlc.ListLeadsByContactParams) ([]sqlc.Lead, error)
+	ListDialogsByContact(ctx context.Context, arg sqlc.ListDialogsByContactParams) ([]sqlc.ListDialogsByContactRow, error)
+	ListLeadEventsByContactAndActions(ctx context.Context, arg sqlc.ListLeadEventsByContactAndActionsParams) ([]sqlc.ListLeadEventsByContactAndActionsRow, error)
+	CreateContactEvent(ctx context.Context, arg sqlc.CreateContactEventParams) (sqlc.ContactEvent, error)
+	ListContactEventsByContact(ctx context.Context, arg sqlc.ListContactEventsByContactParams) ([]sqlc.ListContactEventsByContactRow, error)
 	CreateAuditLog(ctx context.Context, arg sqlc.CreateAuditLogParams) (sqlc.AuditLog, error)
 	ListAuditLogsByOrg(ctx context.Context, arg sqlc.ListAuditLogsByOrgParams) ([]sqlc.AuditLog, error)
+}
+
+// ContactTxRunner runs fn inside a single database transaction (pgx.Tx) bound to a ContactStore.
+type ContactTxRunner interface {
+	RunInTx(ctx context.Context, fn func(txStore ContactStore) error) error
 }
 
 // ContactDTO is the API representation of a contact with optional PII masking applied.
@@ -63,8 +76,9 @@ type RevealContactResult struct {
 
 // ContactService enforces tenant isolation, support_access checks, PII masking, and reveal auditing.
 type ContactService struct {
-	store  ContactStore
-	logger *slog.Logger
+	store    ContactStore
+	txRunner ContactTxRunner
+	logger   *slog.Logger
 }
 
 // NewContactService creates a ContactService.
@@ -75,6 +89,13 @@ func NewContactService(store ContactStore, logger *slog.Logger) *ContactService 
 	return &ContactService{
 		store:  store,
 		logger: logger,
+	}
+}
+
+// SetTxRunner attaches the transaction runner required by UpdateContact.
+func (s *ContactService) SetTxRunner(r ContactTxRunner) {
+	if s != nil {
+		s.txRunner = r
 	}
 }
 
@@ -159,55 +180,74 @@ func ToContactDTO(c sqlc.Contact, masked bool) ContactDTO {
 	return dto
 }
 
-// ListContacts returns contacts visible to principal.
-// - clinic_operator / clinic_admin: strictly principal.OrganizationID (requestedOrgID is ignored), unmasked.
-// - topmd_support: only clinics with organizations.settings.support_access == true, strictly PII masked.
-// - topmd_team: forbidden (no access to clinic patient PII).
-func (s *ContactService) ListContacts(ctx context.Context, p Principal, requestedOrgID string) ([]ContactDTO, error) {
+// ListContacts returns contacts visible to principal, newest activity first, with per-contact lead stats.
+//   - clinic_operator / clinic_admin: strictly principal.OrganizationID (requestedOrgID is ignored), unmasked,
+//     search by name, phone (any formatting), Instagram and filial.
+//   - topmd_support: only clinics with organizations.settings.support_access == true, strictly PII masked;
+//     search never touches PII (only filial), so a phone search cannot be used as an oracle.
+//   - topmd_team: forbidden (no access to clinic patient PII).
+func (s *ContactService) ListContacts(ctx context.Context, p Principal, filter ListContactsFilter) ([]ContactListItemDTO, error) {
 	if s.store == nil {
 		return nil, ErrUnauthorized
 	}
 
+	var (
+		orgIDs    []string
+		masked    bool
+		searchPII bool
+	)
 	switch p.Role {
 	case RoleClinicOperator, RoleClinicAdmin:
-		rows, err := s.store.ListContactsByOrg(ctx, p.OrganizationID)
-		if err != nil {
-			return nil, fmt.Errorf("list contacts by org: %w", err)
-		}
-		out := make([]ContactDTO, 0, len(rows))
-		for _, c := range rows {
-			out = append(out, ToContactDTO(c, false))
-		}
-		return out, nil
-
+		orgIDs = []string{p.OrganizationID}
+		searchPII = true
 	case RoleTopMDSupport:
-		orgIDs, err := s.resolveSupportOrgs(ctx, requestedOrgID)
+		resolved, err := s.resolveSupportOrgs(ctx, filter.RequestedOrgID)
 		if err != nil {
 			return nil, err
 		}
-		out := make([]ContactDTO, 0)
-		for _, orgID := range orgIDs {
-			rows, err := s.store.ListContactsByOrg(ctx, orgID)
-			if err != nil {
-				return nil, fmt.Errorf("list support contacts for org %s: %w", orgID, err)
-			}
-			for _, c := range rows {
-				out = append(out, ToContactDTO(c, true))
-			}
-		}
-		return out, nil
-
+		orgIDs = resolved
+		masked = true
 	default:
 		return nil, ErrForbidden
 	}
+
+	query := strings.TrimSpace(filter.Query)
+	phoneDigits := ""
+	if searchPII {
+		phoneDigits = phoneSearchDigits(query)
+	}
+
+	out := make([]ContactListItemDTO, 0)
+	for _, orgID := range orgIDs {
+		rows, err := s.store.ListContactsWithStatsFiltered(ctx, sqlc.ListContactsWithStatsFilteredParams{
+			OrganizationID: orgID,
+			Query:          query,
+			SearchPii:      searchPII,
+			PhoneDigits:    phoneDigits,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list contacts for org %s: %w", orgID, err)
+		}
+		for _, r := range rows {
+			out = append(out, contactListRowToDTO(r, masked))
+		}
+	}
+
+	if len(orgIDs) > 1 {
+		sort.SliceStable(out, func(i, j int) bool {
+			return out[i].activityAt().After(out[j].activityAt())
+		})
+	}
+	return out, nil
 }
 
-// GetContact returns a single contact visible to principal.
+// GetContact returns the patient card visible to principal: contact fields plus all leads,
+// dialogs, 1C bookings and the history of data corrections.
 // Clinic users cannot see other organizations' contacts (returns ErrNotFound).
-// topmd_support always receives PII-masked DTO and only when target org allows support_access.
-func (s *ContactService) GetContact(ctx context.Context, p Principal, contactID pgtype.UUID, requestedOrgID string) (ContactDTO, error) {
+// topmd_support always receives a PII-masked card and only when target org allows support_access.
+func (s *ContactService) GetContact(ctx context.Context, p Principal, contactID pgtype.UUID, requestedOrgID string) (ContactDetailDTO, error) {
 	if s.store == nil {
-		return ContactDTO{}, ErrUnauthorized
+		return ContactDetailDTO{}, ErrUnauthorized
 	}
 
 	switch p.Role {
@@ -218,21 +258,21 @@ func (s *ContactService) GetContact(ctx context.Context, p Principal, contactID 
 		})
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return ContactDTO{}, ErrNotFound
+				return ContactDetailDTO{}, ErrNotFound
 			}
-			return ContactDTO{}, fmt.Errorf("get contact by id: %w", err)
+			return ContactDetailDTO{}, fmt.Errorf("get contact by id: %w", err)
 		}
-		return ToContactDTO(c, false), nil
+		return s.buildContactDetail(ctx, s.store, c, false)
 
 	case RoleTopMDSupport:
 		c, err := s.findSupportContact(ctx, contactID, requestedOrgID)
 		if err != nil {
-			return ContactDTO{}, err
+			return ContactDetailDTO{}, err
 		}
-		return ToContactDTO(c, true), nil
+		return s.buildContactDetail(ctx, s.store, c, true)
 
 	default:
-		return ContactDTO{}, ErrForbidden
+		return ContactDetailDTO{}, ErrForbidden
 	}
 }
 

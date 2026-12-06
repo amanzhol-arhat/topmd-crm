@@ -18,7 +18,7 @@ INSERT INTO leads (
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 RETURNING id, code, organization_id, project_id, contact_id, channel, lead_type, status,
-          need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
+          need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at, callback_at, refusal_reason
 `
 
 type CreateLeadParams struct {
@@ -71,6 +71,8 @@ func (q *Queries) CreateLead(ctx context.Context, arg CreateLeadParams) (Lead, e
 		&i.ExternalRef,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CallbackAt,
+		&i.RefusalReason,
 	)
 	return i, err
 }
@@ -134,7 +136,7 @@ func (q *Queries) DeleteLead(ctx context.Context, arg DeleteLeadParams) error {
 
 const findLatestLeadByContact = `-- name: FindLatestLeadByContact :one
 SELECT id, code, organization_id, project_id, contact_id, channel, lead_type, status,
-       need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
+       need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at, callback_at, refusal_reason
 FROM leads
 WHERE organization_id = $1
   AND contact_id = $2
@@ -167,13 +169,15 @@ func (q *Queries) FindLatestLeadByContact(ctx context.Context, arg FindLatestLea
 		&i.ExternalRef,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CallbackAt,
+		&i.RefusalReason,
 	)
 	return i, err
 }
 
 const findRecentActiveLeadByContact = `-- name: FindRecentActiveLeadByContact :one
 SELECT id, code, organization_id, project_id, contact_id, channel, lead_type, status,
-       need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
+       need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at, callback_at, refusal_reason
 FROM leads
 WHERE organization_id = $1
   AND contact_id = $2
@@ -209,13 +213,15 @@ func (q *Queries) FindRecentActiveLeadByContact(ctx context.Context, arg FindRec
 		&i.ExternalRef,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CallbackAt,
+		&i.RefusalReason,
 	)
 	return i, err
 }
 
 const getLeadByCode = `-- name: GetLeadByCode :one
 SELECT id, code, organization_id, project_id, contact_id, channel, lead_type, status,
-       need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
+       need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at, callback_at, refusal_reason
 FROM leads
 WHERE organization_id = $1 AND code = $2
 `
@@ -245,13 +251,15 @@ func (q *Queries) GetLeadByCode(ctx context.Context, arg GetLeadByCodeParams) (L
 		&i.ExternalRef,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CallbackAt,
+		&i.RefusalReason,
 	)
 	return i, err
 }
 
 const getLeadByID = `-- name: GetLeadByID :one
 SELECT id, code, organization_id, project_id, contact_id, channel, lead_type, status,
-       need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
+       need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at, callback_at, refusal_reason
 FROM leads
 WHERE id = $1 AND organization_id = $2
 `
@@ -281,13 +289,15 @@ func (q *Queries) GetLeadByID(ctx context.Context, arg GetLeadByIDParams) (Lead,
 		&i.ExternalRef,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CallbackAt,
+		&i.RefusalReason,
 	)
 	return i, err
 }
 
 const getLeadWithContactByID = `-- name: GetLeadWithContactByID :one
 SELECT l.id, l.code, l.organization_id, l.project_id, l.contact_id, l.channel, l.lead_type, l.status,
-       l.need, l.ai_summary, l.amount_kzt, l.assignee_id, l.assignee_label, l.external_ref, l.created_at, l.updated_at,
+       l.need, l.ai_summary, l.amount_kzt, l.assignee_id, l.assignee_label, l.external_ref, l.created_at, l.updated_at, l.callback_at, l.refusal_reason,
        c.display_name AS contact_display_name, c.phone AS contact_phone, c.ig_username AS contact_ig_username,
        c.language AS contact_language, c.last_filial AS contact_last_filial, c.created_at AS contact_created_at
 FROM leads l
@@ -317,6 +327,8 @@ type GetLeadWithContactByIDRow struct {
 	ExternalRef        *string            `json:"external_ref"`
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	CallbackAt         pgtype.Timestamptz `json:"callback_at"`
+	RefusalReason      *string            `json:"refusal_reason"`
 	ContactDisplayName string             `json:"contact_display_name"`
 	ContactPhone       *string            `json:"contact_phone"`
 	ContactIgUsername  *string            `json:"contact_ig_username"`
@@ -345,6 +357,8 @@ func (q *Queries) GetLeadWithContactByID(ctx context.Context, arg GetLeadWithCon
 		&i.ExternalRef,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CallbackAt,
+		&i.RefusalReason,
 		&i.ContactDisplayName,
 		&i.ContactPhone,
 		&i.ContactIgUsername,
@@ -356,9 +370,11 @@ func (q *Queries) GetLeadWithContactByID(ctx context.Context, arg GetLeadWithCon
 }
 
 const listLeadEventsByLead = `-- name: ListLeadEventsByLead :many
-SELECT le.id, le.lead_id, le.actor_type, le.actor_id, le.kind, le.body, le.metadata, le.created_at
+SELECT le.id, le.lead_id, le.actor_type, le.actor_id, le.kind, le.body, le.metadata, le.created_at,
+       COALESCE(u.full_name, '')::text AS actor_name
 FROM lead_events le
 JOIN leads l ON l.id = le.lead_id
+LEFT JOIN users u ON u.id = le.actor_id AND u.organization_id = l.organization_id
 WHERE le.lead_id = $1 AND l.organization_id = $2
 ORDER BY le.created_at ASC
 `
@@ -368,15 +384,28 @@ type ListLeadEventsByLeadParams struct {
 	OrganizationID string      `json:"organization_id"`
 }
 
-func (q *Queries) ListLeadEventsByLead(ctx context.Context, arg ListLeadEventsByLeadParams) ([]LeadEvent, error) {
+type ListLeadEventsByLeadRow struct {
+	ID        pgtype.UUID        `json:"id"`
+	LeadID    pgtype.UUID        `json:"lead_id"`
+	ActorType string             `json:"actor_type"`
+	ActorID   pgtype.UUID        `json:"actor_id"`
+	Kind      string             `json:"kind"`
+	Body      string             `json:"body"`
+	Metadata  []byte             `json:"metadata"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ActorName string             `json:"actor_name"`
+}
+
+// actor_name (CRM-19): имя сотрудника-автора события вместо безличного «Оператор».
+func (q *Queries) ListLeadEventsByLead(ctx context.Context, arg ListLeadEventsByLeadParams) ([]ListLeadEventsByLeadRow, error) {
 	rows, err := q.db.Query(ctx, listLeadEventsByLead, arg.LeadID, arg.OrganizationID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []LeadEvent{}
+	items := []ListLeadEventsByLeadRow{}
 	for rows.Next() {
-		var i LeadEvent
+		var i ListLeadEventsByLeadRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.LeadID,
@@ -386,6 +415,7 @@ func (q *Queries) ListLeadEventsByLead(ctx context.Context, arg ListLeadEventsBy
 			&i.Body,
 			&i.Metadata,
 			&i.CreatedAt,
+			&i.ActorName,
 		); err != nil {
 			return nil, err
 		}
@@ -399,7 +429,7 @@ func (q *Queries) ListLeadEventsByLead(ctx context.Context, arg ListLeadEventsBy
 
 const listLeadsByOrg = `-- name: ListLeadsByOrg :many
 SELECT id, code, organization_id, project_id, contact_id, channel, lead_type, status,
-       need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
+       need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at, callback_at, refusal_reason
 FROM leads
 WHERE organization_id = $1
 ORDER BY created_at DESC
@@ -431,6 +461,8 @@ func (q *Queries) ListLeadsByOrg(ctx context.Context, organizationID string) ([]
 			&i.ExternalRef,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CallbackAt,
+			&i.RefusalReason,
 		); err != nil {
 			return nil, err
 		}
@@ -444,7 +476,7 @@ func (q *Queries) ListLeadsByOrg(ctx context.Context, organizationID string) ([]
 
 const listLeadsByOrgAndStatus = `-- name: ListLeadsByOrgAndStatus :many
 SELECT id, code, organization_id, project_id, contact_id, channel, lead_type, status,
-       need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
+       need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at, callback_at, refusal_reason
 FROM leads
 WHERE organization_id = $1 AND status = $2
 ORDER BY created_at DESC
@@ -481,6 +513,8 @@ func (q *Queries) ListLeadsByOrgAndStatus(ctx context.Context, arg ListLeadsByOr
 			&i.ExternalRef,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CallbackAt,
+			&i.RefusalReason,
 		); err != nil {
 			return nil, err
 		}
@@ -494,7 +528,7 @@ func (q *Queries) ListLeadsByOrgAndStatus(ctx context.Context, arg ListLeadsByOr
 
 const listLeadsWithContactFiltered = `-- name: ListLeadsWithContactFiltered :many
 SELECT l.id, l.code, l.organization_id, l.project_id, l.contact_id, l.channel, l.lead_type, l.status,
-       l.need, l.ai_summary, l.amount_kzt, l.assignee_id, l.assignee_label, l.external_ref, l.created_at, l.updated_at,
+       l.need, l.ai_summary, l.amount_kzt, l.assignee_id, l.assignee_label, l.external_ref, l.created_at, l.updated_at, l.callback_at, l.refusal_reason,
        c.display_name AS contact_display_name, c.phone AS contact_phone, c.ig_username AS contact_ig_username,
        c.language AS contact_language, c.last_filial AS contact_last_filial, c.created_at AS contact_created_at
 FROM leads l
@@ -502,17 +536,23 @@ JOIN contacts c ON c.id = l.contact_id AND c.organization_id = l.organization_id
 WHERE l.organization_id = $1
   AND ($2::text = '' OR l.channel = $2::text)
   AND ($3::text = '' OR l.status = $3::text)
+  -- assignee_filter: '' — все, 'none' — без ответственного, иначе UUID сотрудника.
   AND (
       $4::text = ''
-      OR l.code ILIKE '%' || $4::text || '%'
-      OR l.need ILIKE '%' || $4::text || '%'
-      OR l.ai_summary ILIKE '%' || $4::text || '%'
+      OR ($4::text = 'none' AND l.assignee_id IS NULL)
+      OR l.assignee_id::text = $4::text
+  )
+  AND (
+      $5::text = ''
+      OR l.code ILIKE '%' || $5::text || '%'
+      OR l.need ILIKE '%' || $5::text || '%'
+      OR l.ai_summary ILIKE '%' || $5::text || '%'
       OR (
-          $5::boolean
+          $6::boolean
           AND (
-              c.display_name ILIKE '%' || $4::text || '%'
-              OR COALESCE(c.phone, '') ILIKE '%' || $4::text || '%'
-              OR COALESCE(c.ig_username, '') ILIKE '%' || $4::text || '%'
+              c.display_name ILIKE '%' || $5::text || '%'
+              OR COALESCE(c.phone, '') ILIKE '%' || $5::text || '%'
+              OR COALESCE(c.ig_username, '') ILIKE '%' || $5::text || '%'
           )
       )
   )
@@ -523,6 +563,7 @@ type ListLeadsWithContactFilteredParams struct {
 	OrganizationID string `json:"organization_id"`
 	Channel        string `json:"channel"`
 	Status         string `json:"status"`
+	AssigneeFilter string `json:"assignee_filter"`
 	Query          string `json:"query"`
 	SearchPii      bool   `json:"search_pii"`
 }
@@ -544,6 +585,8 @@ type ListLeadsWithContactFilteredRow struct {
 	ExternalRef        *string            `json:"external_ref"`
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	CallbackAt         pgtype.Timestamptz `json:"callback_at"`
+	RefusalReason      *string            `json:"refusal_reason"`
 	ContactDisplayName string             `json:"contact_display_name"`
 	ContactPhone       *string            `json:"contact_phone"`
 	ContactIgUsername  *string            `json:"contact_ig_username"`
@@ -557,6 +600,7 @@ func (q *Queries) ListLeadsWithContactFiltered(ctx context.Context, arg ListLead
 		arg.OrganizationID,
 		arg.Channel,
 		arg.Status,
+		arg.AssigneeFilter,
 		arg.Query,
 		arg.SearchPii,
 	)
@@ -584,6 +628,8 @@ func (q *Queries) ListLeadsWithContactFiltered(ctx context.Context, arg ListLead
 			&i.ExternalRef,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CallbackAt,
+			&i.RefusalReason,
 			&i.ContactDisplayName,
 			&i.ContactPhone,
 			&i.ContactIgUsername,
@@ -643,7 +689,7 @@ UPDATE leads
 SET updated_at = now()
 WHERE id = $1 AND organization_id = $2
 RETURNING id, code, organization_id, project_id, contact_id, channel, lead_type, status,
-          need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
+          need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at, callback_at, refusal_reason
 `
 
 type TouchLeadUpdatedAtParams struct {
@@ -671,6 +717,8 @@ func (q *Queries) TouchLeadUpdatedAt(ctx context.Context, arg TouchLeadUpdatedAt
 		&i.ExternalRef,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CallbackAt,
+		&i.RefusalReason,
 	)
 	return i, err
 }
@@ -684,10 +732,13 @@ SET status = $3,
     assignee_id = $7,
     assignee_label = $8,
     external_ref = $9,
+    -- CRM-19: перезвон живёт только в этапе «Перезвонить», причина отказа — только в «Отказ».
+    callback_at = CASE WHEN $3 = 'cb' THEN callback_at ELSE NULL END,
+    refusal_reason = CASE WHEN $3 = 'ref' THEN refusal_reason ELSE NULL END,
     updated_at = now()
 WHERE id = $1 AND organization_id = $2
 RETURNING id, code, organization_id, project_id, contact_id, channel, lead_type, status,
-          need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
+          need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at, callback_at, refusal_reason
 `
 
 type UpdateLeadParams struct {
@@ -732,6 +783,92 @@ func (q *Queries) UpdateLead(ctx context.Context, arg UpdateLeadParams) (Lead, e
 		&i.ExternalRef,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CallbackAt,
+		&i.RefusalReason,
+	)
+	return i, err
+}
+
+const updateLeadCallbackAt = `-- name: UpdateLeadCallbackAt :one
+UPDATE leads
+SET callback_at = $1,
+    updated_at = now()
+WHERE id = $2 AND organization_id = $3
+RETURNING id, code, organization_id, project_id, contact_id, channel, lead_type, status,
+          need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at, callback_at, refusal_reason
+`
+
+type UpdateLeadCallbackAtParams struct {
+	CallbackAt     pgtype.Timestamptz `json:"callback_at"`
+	ID             pgtype.UUID        `json:"id"`
+	OrganizationID string             `json:"organization_id"`
+}
+
+// CRM-19: время перезвона (NULL — снять перезвон).
+func (q *Queries) UpdateLeadCallbackAt(ctx context.Context, arg UpdateLeadCallbackAtParams) (Lead, error) {
+	row := q.db.QueryRow(ctx, updateLeadCallbackAt, arg.CallbackAt, arg.ID, arg.OrganizationID)
+	var i Lead
+	err := row.Scan(
+		&i.ID,
+		&i.Code,
+		&i.OrganizationID,
+		&i.ProjectID,
+		&i.ContactID,
+		&i.Channel,
+		&i.LeadType,
+		&i.Status,
+		&i.Need,
+		&i.AiSummary,
+		&i.AmountKzt,
+		&i.AssigneeID,
+		&i.AssigneeLabel,
+		&i.ExternalRef,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CallbackAt,
+		&i.RefusalReason,
+	)
+	return i, err
+}
+
+const updateLeadRefusalReason = `-- name: UpdateLeadRefusalReason :one
+UPDATE leads
+SET refusal_reason = $1,
+    updated_at = now()
+WHERE id = $2 AND organization_id = $3
+RETURNING id, code, organization_id, project_id, contact_id, channel, lead_type, status,
+          need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at, callback_at, refusal_reason
+`
+
+type UpdateLeadRefusalReasonParams struct {
+	RefusalReason  *string     `json:"refusal_reason"`
+	ID             pgtype.UUID `json:"id"`
+	OrganizationID string      `json:"organization_id"`
+}
+
+// CRM-19: причина отказа ('spam', 'duplicate', 'changed_mind', 'other'; NULL — снять).
+func (q *Queries) UpdateLeadRefusalReason(ctx context.Context, arg UpdateLeadRefusalReasonParams) (Lead, error) {
+	row := q.db.QueryRow(ctx, updateLeadRefusalReason, arg.RefusalReason, arg.ID, arg.OrganizationID)
+	var i Lead
+	err := row.Scan(
+		&i.ID,
+		&i.Code,
+		&i.OrganizationID,
+		&i.ProjectID,
+		&i.ContactID,
+		&i.Channel,
+		&i.LeadType,
+		&i.Status,
+		&i.Need,
+		&i.AiSummary,
+		&i.AmountKzt,
+		&i.AssigneeID,
+		&i.AssigneeLabel,
+		&i.ExternalRef,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CallbackAt,
+		&i.RefusalReason,
 	)
 	return i, err
 }
@@ -741,10 +878,12 @@ UPDATE leads
 SET status = $3,
     assignee_id = COALESCE($4, assignee_id),
     assignee_label = CASE WHEN $5::text <> '' THEN $5::text ELSE assignee_label END,
+    callback_at = CASE WHEN $3 = 'cb' THEN callback_at ELSE NULL END,
+    refusal_reason = CASE WHEN $3 = 'ref' THEN refusal_reason ELSE NULL END,
     updated_at = now()
 WHERE id = $1 AND organization_id = $2
 RETURNING id, code, organization_id, project_id, contact_id, channel, lead_type, status,
-          need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
+          need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at, callback_at, refusal_reason
 `
 
 type UpdateLeadStatusParams struct {
@@ -781,6 +920,8 @@ func (q *Queries) UpdateLeadStatus(ctx context.Context, arg UpdateLeadStatusPara
 		&i.ExternalRef,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CallbackAt,
+		&i.RefusalReason,
 	)
 	return i, err
 }
@@ -805,7 +946,7 @@ SET project_id = EXCLUDED.project_id,
     external_ref = EXCLUDED.external_ref,
     updated_at = EXCLUDED.updated_at
 RETURNING id, code, organization_id, project_id, contact_id, channel, lead_type, status,
-          need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at
+          need, ai_summary, amount_kzt, assignee_id, assignee_label, external_ref, created_at, updated_at, callback_at, refusal_reason
 `
 
 type UpsertLeadByCodeParams struct {
@@ -864,6 +1005,8 @@ func (q *Queries) UpsertLeadByCode(ctx context.Context, arg UpsertLeadByCodePara
 		&i.ExternalRef,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CallbackAt,
+		&i.RefusalReason,
 	)
 	return i, err
 }

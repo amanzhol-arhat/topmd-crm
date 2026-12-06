@@ -467,3 +467,107 @@ describe("DialogsPage (Open Lines & Bot-to-Human handoff)", () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe("DialogsPage — CRM-19", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("creates a lead for a dialog without one and shows the operator's name on replies", async () => {
+    const dialogId = "00000000-0000-4000-8000-000000000601";
+    let dialogs = makeInitialDialogs().map((d) =>
+      d.id === dialogId
+        ? { ...d, lead_id: undefined, lead_code: undefined, lead_status: undefined, lead_need: undefined }
+        : d,
+    );
+    const messages: DialogMessageDTO[] = [
+      {
+        id: "m-op",
+        dialog_id: dialogId,
+        sender_type: "operator",
+        sender_id: OPERATOR_USER.id,
+        sender_name: "Оператор 1 (Айгерим)",
+        body: "Добрый день! Уточню расписание.",
+        created_at: "2026-12-06T08:12:00Z",
+      },
+    ];
+    const posted: string[] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url === `/api/dialogs/${dialogId}/lead` && method === "POST") {
+        posted.push(url);
+        dialogs = dialogs.map((d) =>
+          d.id === dialogId
+            ? { ...d, lead_id: "lead-new", lead_code: "L-1042", lead_status: "new" }
+            : d,
+        );
+        return jsonResponse(
+          { id: "lead-new", code: "L-1042", status: "new", need: "Запись к дерматологу", deduplicated: false, timeline: [] },
+          201,
+        );
+      }
+      if (url.startsWith(`/api/dialogs/${dialogId}/messages`)) {
+        return jsonResponse({ dialog: dialogs.find((d) => d.id === dialogId), messages });
+      }
+      if (url.startsWith("/api/dialogs") && method === "GET") {
+        return jsonResponse({
+          items: dialogs,
+          counts: { total: 2, bot: 1, need_operator: 1, night_callback: 0, closed_by_bot: 0, closed: 0 },
+          need_operator_count: 1,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<DialogsPage user={OPERATOR_USER} searchQuery="" onBadgesSync={vi.fn()} />);
+
+    fireEvent.click(await screen.findByTestId(`dialog-item-${dialogId}`));
+    await waitFor(() => {
+      expect(screen.getByTestId("dialog-message-operator")).toHaveTextContent("Оператор 1 (Айгерим)");
+    });
+    expect(screen.queryByTestId("open-linked-lead")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("create-lead-from-dialog"));
+    await waitFor(() => {
+      expect(screen.getByTestId("open-linked-lead")).toHaveTextContent("Заявка L-1042");
+    });
+    expect(screen.getByText("Создана заявка L-1042")).toBeInTheDocument();
+    expect(screen.queryByTestId("create-lead-from-dialog")).not.toBeInTheDocument();
+    expect(posted).toHaveLength(1);
+  });
+
+  it("does not offer «Создать заявку» to topmd_support", async () => {
+    const dialogId = "00000000-0000-4000-8000-000000000601";
+    const dialogs = makeInitialDialogs().map((d) =>
+      d.id === dialogId ? { ...d, lead_id: undefined, lead_code: undefined } : d,
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith(`/api/dialogs/${dialogId}/messages`)) {
+          return jsonResponse({ dialog: dialogs.find((d) => d.id === dialogId), messages: [] });
+        }
+        if (url.startsWith("/api/dialogs")) {
+          return jsonResponse({
+            items: dialogs,
+            counts: { total: 2, bot: 1, need_operator: 1, night_callback: 0, closed_by_bot: 0, closed: 0 },
+            need_operator_count: 1,
+          });
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    render(<DialogsPage user={SUPPORT_USER} searchQuery="" onBadgesSync={vi.fn()} />);
+    fireEvent.click(await screen.findByTestId(`dialog-item-${dialogId}`));
+    await waitFor(() => {
+      expect(screen.getByTestId("active-dialog-state")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("create-lead-from-dialog")).not.toBeInTheDocument();
+  });
+});

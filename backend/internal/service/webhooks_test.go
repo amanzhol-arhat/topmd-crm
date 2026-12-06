@@ -345,7 +345,7 @@ func (f *fakeWebhookStore) TouchLeadUpdatedAt(_ context.Context, arg sqlc.TouchL
 	return l, nil
 }
 
-func (f *fakeWebhookStore) ListLeadEventsByLead(_ context.Context, arg sqlc.ListLeadEventsByLeadParams) ([]sqlc.LeadEvent, error) {
+func (f *fakeWebhookStore) ListLeadEventsByLead(_ context.Context, arg sqlc.ListLeadEventsByLeadParams) ([]sqlc.ListLeadEventsByLeadRow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	k := FormatUUID(arg.LeadID)
@@ -353,7 +353,7 @@ func (f *fakeWebhookStore) ListLeadEventsByLead(_ context.Context, arg sqlc.List
 	if !ok || l.OrganizationID != arg.OrganizationID {
 		return nil, nil
 	}
-	return append([]sqlc.LeadEvent(nil), f.events[k]...), nil
+	return leadEventRows(f.events[k]), nil
 }
 
 func (f *fakeWebhookStore) CreateLeadEvent(_ context.Context, arg sqlc.CreateLeadEventParams) (sqlc.LeadEvent, error) {

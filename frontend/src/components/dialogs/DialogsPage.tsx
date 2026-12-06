@@ -6,6 +6,7 @@ import {
   Hand,
   Loader2,
   MessageSquare,
+  Plus,
   RefreshCw,
   RotateCcw,
   Send,
@@ -28,6 +29,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/input";
 import {
   ApiError,
+  createLeadFromDialog,
   getDialogMessages,
   listDialogs,
   releaseDialog,
@@ -261,6 +263,43 @@ export function DialogsPage({
         err instanceof ApiError
           ? err.message
           : "Не удалось перехватить диалог у бота",
+      );
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  // CRM-19: «Создать заявку» for a dialog that has none.
+  const handleCreateLead = async () => {
+    if (!activeDialog || !canMutate || activeDialog.lead_id) return;
+    setActionBusy("create-lead");
+    setMessagesError(null);
+    setNotice(null);
+
+    try {
+      const res = await createLeadFromDialog(activeDialog.id);
+      const linked: DialogDTO = {
+        ...activeDialog,
+        lead_id: res.id,
+        lead_code: res.code,
+        lead_status: res.status,
+        lead_need: res.need,
+      };
+      setActiveDialog(linked);
+      setDialogs((prev) => prev.map((d) => (d.id === linked.id ? linked : d)));
+      setNotice(
+        res.deduplicated
+          ? `Диалог привязан к активной заявке ${res.code} (обращение за последний час)`
+          : `Создана заявка ${res.code}`,
+      );
+      void fetchDialogsList();
+    } catch (err) {
+      setMessagesError(
+        err instanceof ApiError && err.status === 409
+          ? "У диалога уже есть заявка — обновите список"
+          : err instanceof ApiError
+            ? err.message
+            : "Не удалось создать заявку из диалога",
       );
     } finally {
       setActionBusy(null);
@@ -666,6 +705,22 @@ export function DialogsPage({
                         <ExternalLink className="h-3 w-3" />
                       </button>
                     )}
+                    {!activeDialog.lead_id && canMutate && (
+                      <button
+                        type="button"
+                        data-testid="create-lead-from-dialog"
+                        disabled={actionBusy !== null}
+                        onClick={() => void handleCreateLead()}
+                        className="inline-flex cursor-pointer items-center gap-1 font-medium text-primary hover:underline disabled:cursor-default disabled:opacity-60"
+                      >
+                        {actionBusy === "create-lead" ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Plus className="h-3 w-3" />
+                        )}
+                        Создать заявку
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -781,7 +836,7 @@ export function DialogsPage({
                           )}
                           <span className="font-medium">
                             {isOperator
-                              ? "Оператор"
+                              ? msg.sender_name || "Оператор"
                               : isBot
                                 ? "AI-бот"
                                 : "Пациент"}

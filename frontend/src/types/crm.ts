@@ -140,6 +140,99 @@ export interface ContactDTO {
   created_at: string;
 }
 
+/** Row of the «Контакты» list (GET /api/contacts). */
+export interface ContactListItemDTO extends ContactDTO {
+  leads_count: number;
+  last_lead_at: string | null;
+}
+
+export interface ContactDialogDTO {
+  id: string;
+  lead_id?: string;
+  lead_code?: string;
+  channel: LeadChannelId;
+  state: DialogState;
+  last_message: string;
+  last_message_at: string;
+}
+
+export type ContactBookingAction =
+  | "lead.book_1c"
+  | "lead.cancel_1c"
+  | "lead.reschedule_1c";
+
+export interface ContactBookingDTO {
+  id: string;
+  lead_id: string;
+  lead_code: string;
+  action: ContactBookingAction | string;
+  kind: string;
+  body: string;
+  external_ref?: string;
+  previous_external_ref?: string;
+  doctor_name?: string;
+  branch_name?: string;
+  date?: string;
+  time?: string;
+  reason?: string;
+  created_at: string;
+}
+
+export type ContactField =
+  | "display_name"
+  | "phone"
+  | "ig_username"
+  | "language"
+  | "last_filial";
+
+export interface ContactFieldChange {
+  field: ContactField | string;
+  from: string | null;
+  to: string | null;
+  /** true for topmd_support: values of PII fields are hidden. */
+  masked?: boolean;
+}
+
+export interface ContactHistoryEventDTO {
+  id: string;
+  kind: string;
+  actor_id?: string;
+  actor_name: string;
+  changes: ContactFieldChange[];
+  created_at: string;
+}
+
+/** Patient card (GET/PATCH /api/contacts/{id}). */
+export interface ContactDetailDTO extends ContactDTO {
+  leads: LeadDTO[];
+  dialogs: ContactDialogDTO[];
+  bookings: ContactBookingDTO[];
+  history: ContactHistoryEventDTO[];
+}
+
+/** PATCH /api/contacts/{id}: omitted fields stay as is, "" clears phone / Instagram / filial. */
+export interface UpdateContactPayload {
+  display_name?: string;
+  phone?: string;
+  ig_username?: string;
+  language?: string;
+  last_filial?: string;
+}
+
+export const CONTACT_LANGUAGES: readonly { id: string; label: string }[] = [
+  { id: "ru", label: "Русский" },
+  { id: "kk", label: "Қазақша" },
+  { id: "en", label: "English" },
+] as const;
+
+export const CONTACT_FIELD_LABELS: Record<ContactField, string> = {
+  display_name: "Имя",
+  phone: "Телефон",
+  ig_username: "Instagram",
+  language: "Язык",
+  last_filial: "Филиал",
+};
+
 export interface LeadDTO {
   id: string;
   code: string;
@@ -155,6 +248,10 @@ export interface LeadDTO {
   assignee_id?: string;
   assignee_label: string;
   external_ref?: string | null;
+  /** CRM-19: callback time while the lead is in «Перезвонить». */
+  callback_at?: string | null;
+  /** CRM-19: why the lead was refused (only in «Отказ»). */
+  refusal_reason?: RefusalReason | null;
   contact: ContactDTO;
   created_at: string;
   updated_at: string;
@@ -165,6 +262,8 @@ export interface LeadEventDTO {
   lead_id: string;
   actor_type: "bot" | "operator" | "system";
   actor_id?: string;
+  /** CRM-19: staff member who made the change (empty for bot/system). */
+  actor_name?: string;
   kind: string;
   body: string;
   metadata?: Record<string, unknown>;
@@ -215,7 +314,27 @@ export interface UpdateLeadPayload {
   need?: string;
   ai_summary?: string;
   external_ref?: string;
+  /** "" removes the responsible employee. */
+  assignee_id?: string;
+  /** Only with status «ref»; "" clears the reason. */
+  refusal_reason?: RefusalReason | "";
 }
+
+export type RefusalReason = "spam" | "duplicate" | "changed_mind" | "other";
+
+export const REFUSAL_REASONS: readonly { id: RefusalReason; label: string }[] = [
+  { id: "changed_mind", label: "Передумал" },
+  { id: "spam", label: "Спам" },
+  { id: "duplicate", label: "Дубль" },
+  { id: "other", label: "Другое" },
+] as const;
+
+export const REFUSAL_REASON_LABELS: Record<RefusalReason, string> = {
+  changed_mind: "Передумал",
+  spam: "Спам",
+  duplicate: "Дубль",
+  other: "Другое",
+};
 
 export interface AuditLogDTO {
   id: string;
@@ -435,6 +554,8 @@ export interface DialogMessageDTO {
   dialog_id: string;
   sender_type: "patient" | "bot" | "operator";
   sender_id?: string;
+  /** CRM-19: operator's name for operator messages. */
+  sender_name?: string;
   body: string;
   created_at: string;
 }

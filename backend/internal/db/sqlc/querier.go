@@ -19,6 +19,7 @@ type Querier interface {
 	CreateAuditLog(ctx context.Context, arg CreateAuditLogParams) (AuditLog, error)
 	CreateAutomationRule(ctx context.Context, arg CreateAutomationRuleParams) (AutomationRule, error)
 	CreateContact(ctx context.Context, arg CreateContactParams) (Contact, error)
+	CreateContactEvent(ctx context.Context, arg CreateContactEventParams) (ContactEvent, error)
 	CreateDialog(ctx context.Context, arg CreateDialogParams) (Dialog, error)
 	CreateDocument(ctx context.Context, arg CreateDocumentParams) (Document, error)
 	CreateKBItem(ctx context.Context, arg CreateKBItemParams) (KbItem, error)
@@ -41,6 +42,7 @@ type Querier interface {
 	FindLatestLeadByContact(ctx context.Context, arg FindLatestLeadByContactParams) (Lead, error)
 	FindRecentActiveLeadByContact(ctx context.Context, arg FindRecentActiveLeadByContactParams) (Lead, error)
 	GetContactByID(ctx context.Context, arg GetContactByIDParams) (Contact, error)
+	GetContactByIDForUpdate(ctx context.Context, arg GetContactByIDForUpdateParams) (Contact, error)
 	GetContactByIGUsername(ctx context.Context, arg GetContactByIGUsernameParams) (Contact, error)
 	GetContactByPhone(ctx context.Context, arg GetContactByPhoneParams) (Contact, error)
 	GetDialogByExternalChatID(ctx context.Context, arg GetDialogByExternalChatIDParams) (Dialog, error)
@@ -61,15 +63,29 @@ type Querier interface {
 	GetUserByID(ctx context.Context, arg GetUserByIDParams) (User, error)
 	HealthPing(ctx context.Context) (int32, error)
 	InvalidateUserActionTokens(ctx context.Context, arg InvalidateUserActionTokensParams) error
+	// CRM-19: привязка созданной из диалога заявки (только если у диалога ещё нет заявки).
+	LinkDialogLead(ctx context.Context, arg LinkDialogLeadParams) (int64, error)
 	ListActiveUsersByOrg(ctx context.Context, organizationID string) ([]User, error)
 	ListAuditLogsByOrg(ctx context.Context, arg ListAuditLogsByOrgParams) ([]AuditLog, error)
 	ListAutomationRulesByOrg(ctx context.Context, organizationID string) ([]AutomationRule, error)
+	ListContactEventsByContact(ctx context.Context, arg ListContactEventsByContactParams) ([]ListContactEventsByContactRow, error)
+	// Прежние имена пациентов из истории исправлений: для topmd_support они маскируются в старых текстах
+	// (таймлайн, ИИ-сводка, сообщения), записанных до исправления имени.
+	ListContactPreviousNamesByOrg(ctx context.Context, organizationID string) ([]ListContactPreviousNamesByOrgRow, error)
 	ListContactsByOrg(ctx context.Context, organizationID string) ([]Contact, error)
+	// Список пациентов клиники с поиском. ПДн (имя, телефон, Instagram) ищутся только при search_pii = true;
+	// phone_digits — запрос, приведённый к цифрам (8 701 555-01-34 → 77015550134), сравнивается с цифрами телефона.
+	ListContactsWithStatsFiltered(ctx context.Context, arg ListContactsWithStatsFilteredParams) ([]ListContactsWithStatsFilteredRow, error)
+	ListDialogsByContact(ctx context.Context, arg ListDialogsByContactParams) ([]ListDialogsByContactRow, error)
 	ListDialogsByOrg(ctx context.Context, organizationID string) ([]Dialog, error)
 	ListDialogsWithContactFiltered(ctx context.Context, arg ListDialogsWithContactFilteredParams) ([]ListDialogsWithContactFilteredRow, error)
 	ListDocumentsByOrg(ctx context.Context, organizationID string) ([]Document, error)
 	ListKBItemsByOrg(ctx context.Context, organizationID string) ([]KbItem, error)
-	ListLeadEventsByLead(ctx context.Context, arg ListLeadEventsByLeadParams) ([]LeadEvent, error)
+	// События записи / отмены / переноса в 1С по всем заявкам пациента (metadata.action = 'lead.book_1c' и т.д.).
+	ListLeadEventsByContactAndActions(ctx context.Context, arg ListLeadEventsByContactAndActionsParams) ([]ListLeadEventsByContactAndActionsRow, error)
+	// actor_name (CRM-19): имя сотрудника-автора события вместо безличного «Оператор».
+	ListLeadEventsByLead(ctx context.Context, arg ListLeadEventsByLeadParams) ([]ListLeadEventsByLeadRow, error)
+	ListLeadsByContact(ctx context.Context, arg ListLeadsByContactParams) ([]Lead, error)
 	ListLeadsByOrg(ctx context.Context, organizationID string) ([]Lead, error)
 	ListLeadsByOrgAndStatus(ctx context.Context, arg ListLeadsByOrgAndStatusParams) ([]Lead, error)
 	ListLeadsWithContactFiltered(ctx context.Context, arg ListLeadsWithContactFilteredParams) ([]ListLeadsWithContactFilteredRow, error)
@@ -81,9 +97,13 @@ type Querier interface {
 	ListTasksByOrg(ctx context.Context, organizationID string) ([]Task, error)
 	ListTasksByOrgAndScope(ctx context.Context, arg ListTasksByOrgAndScopeParams) ([]Task, error)
 	ListTasksWithRefsByOrgAndScopes(ctx context.Context, arg ListTasksWithRefsByOrgAndScopesParams) ([]ListTasksWithRefsByOrgAndScopesRow, error)
+	// CRM-19: имена авторов событий таймлайна и сообщений (включая отключённых сотрудников).
+	ListUserNamesByOrg(ctx context.Context, organizationID string) ([]ListUserNamesByOrgRow, error)
 	ListUsersByOrg(ctx context.Context, organizationID string) ([]User, error)
 	LockLeadOrgSequence(ctx context.Context, organizationID string) error
 	NextLeadCodeNumber(ctx context.Context, organizationID string) (int32, error)
+	// CRM-19: перенос открытой авто-задачи «Перезвонить» вместо создания дубля.
+	RescheduleOpenLeadTask(ctx context.Context, arg RescheduleOpenLeadTaskParams) (int64, error)
 	ToggleTaskDone(ctx context.Context, arg ToggleTaskDoneParams) (Task, error)
 	ToggleTaskDoneInScopes(ctx context.Context, arg ToggleTaskDoneInScopesParams) (Task, error)
 	TouchLeadUpdatedAt(ctx context.Context, arg TouchLeadUpdatedAtParams) (Lead, error)
@@ -91,6 +111,10 @@ type Querier interface {
 	UpdateDialogLastMessage(ctx context.Context, arg UpdateDialogLastMessageParams) (Dialog, error)
 	UpdateDialogState(ctx context.Context, arg UpdateDialogStateParams) (Dialog, error)
 	UpdateLead(ctx context.Context, arg UpdateLeadParams) (Lead, error)
+	// CRM-19: время перезвона (NULL — снять перезвон).
+	UpdateLeadCallbackAt(ctx context.Context, arg UpdateLeadCallbackAtParams) (Lead, error)
+	// CRM-19: причина отказа ('spam', 'duplicate', 'changed_mind', 'other'; NULL — снять).
+	UpdateLeadRefusalReason(ctx context.Context, arg UpdateLeadRefusalReasonParams) (Lead, error)
 	UpdateLeadStatus(ctx context.Context, arg UpdateLeadStatusParams) (Lead, error)
 	UpdateProject(ctx context.Context, arg UpdateProjectParams) (Project, error)
 	UpdateTask(ctx context.Context, arg UpdateTaskParams) (Task, error)

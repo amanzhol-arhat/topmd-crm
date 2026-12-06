@@ -104,3 +104,9 @@ UPDATE user_action_tokens
 SET used_at = now()
 WHERE id = $1 AND organization_id = $2 AND used_at IS NULL AND expires_at > now()
 RETURNING id, organization_id, user_id, purpose, token_hash, expires_at, used_at, created_by, created_at;
+
+-- name: ListUserNamesByOrg :many
+-- CRM-19: имена авторов событий таймлайна и сообщений (включая отключённых сотрудников).
+SELECT id, full_name
+FROM users
+WHERE organization_id = $1;

@@ -20,10 +20,13 @@ import {
   ShieldAlert,
   Sparkles,
   User,
+  UserRound,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { ConfirmLeaveDoneDialog } from "@/components/leads/ConfirmLeaveDoneDialog";
+import { LeadOperatorPanel } from "@/components/leads/LeadOperatorPanel";
+import { useStaffOptions } from "@/components/leads/useStaffOptions";
 import { CreateTaskModal } from "@/components/tasks/CreateTaskModal";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -51,9 +54,11 @@ import {
   formatKZT,
   getAlmatyDateString,
 } from "@/lib/format";
+import { buildPath, navigate } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import {
   CHANNELS,
+  REFUSAL_REASON_LABELS,
   STAGES,
   type CatalogResponse,
   type ContactDTO,
@@ -185,6 +190,7 @@ export function LeadDrawer({
   const canEdit =
     user.role === "clinic_operator" || user.role === "clinic_admin";
   const canRevealPII = user.role === "topmd_support";
+  const staffOptions = useStaffOptions(user);
   const bookingOpen = bookingMode !== null;
 
   useEffect(() => {
@@ -925,6 +931,25 @@ export function LeadDrawer({
                 </section>
               )}
 
+              {/* CRM-19: responsible, callback, refusal reason, comments */}
+              {canEdit && (
+                <LeadOperatorPanel
+                  lead={lead}
+                  staff={staffOptions}
+                  has1CBooking={has1CBooking}
+                  busy={actionBusy !== null}
+                  onBusyChange={(busy) => setActionBusy(busy ? "operator" : null)}
+                  onUpdated={(updated, msg) => {
+                    setError(null);
+                    applyUpdate(updated, msg);
+                  }}
+                  onError={(msg) => {
+                    setNotice(null);
+                    setError(msg);
+                  }}
+                />
+              )}
+
               {/* Active 1C Booking Info & Actions */}
               {has1CBooking && (
                 <section
@@ -1217,6 +1242,22 @@ export function LeadDrawer({
                     <dd className="mt-0.5 font-semibold text-ink">
                       {displayOrDash(effectiveContact?.display_name)}
                     </dd>
+                    {lead.contact_id && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate(
+                            buildPath(["contacts", lead.contact_id], {
+                              org: canRevealPII ? lead.organization_id : null,
+                            }),
+                          )
+                        }
+                        className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline cursor-pointer"
+                      >
+                        <UserRound className="h-3.5 w-3.5" />
+                        Карточка пациента
+                      </button>
+                    )}
                   </div>
                   <div>
                     <dt className="text-[11px] text-muted">
@@ -1248,6 +1289,25 @@ export function LeadDrawer({
                       <span>{displayOrDash(lead.assignee_label)}</span>
                     </dd>
                   </div>
+                  {lead.status === "cb" && lead.callback_at && (
+                    <div>
+                      <dt className="text-[11px] text-muted">Перезвонить</dt>
+                      <dd className="mt-0.5 font-mono text-body tabular-nums">
+                        {formatDateTime(lead.callback_at)}
+                      </dd>
+                    </div>
+                  )}
+                  {lead.status === "ref" && lead.refusal_reason && (
+                    <div>
+                      <dt className="text-[11px] text-muted">Причина отказа</dt>
+                      <dd
+                        data-testid="lead-refusal-reason"
+                        className="mt-0.5 text-body"
+                      >
+                        {REFUSAL_REASON_LABELS[lead.refusal_reason]}
+                      </dd>
+                    </div>
+                  )}
                   <div>
                     <dt className="text-[11px] text-muted">Сумма</dt>
                     <dd className="mt-0.5 font-mono font-semibold text-ink tabular-nums">
@@ -1458,7 +1518,7 @@ export function LeadDrawer({
                         event.actor_type === "bot"
                           ? "Бот"
                           : event.actor_type === "operator"
-                            ? "Оператор"
+                            ? event.actor_name || "Оператор"
                             : "Система";
 
                       return (

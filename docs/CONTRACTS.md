@@ -43,8 +43,9 @@
 | `POST` | `/api/users` | `clinic_admin` | Создание сотрудника своей клиники (`clinic_operator` / `clinic_admin`): режим `temporary_password` (Вариант A, генерация/задание временного пароля) или `invite_link` (Вариант B, одноразовая ссылка `/set-password?token=...` на 24ч), `must_change_password = true`, запись в `audit_logs` (`user.create`) | implemented (CRM-18) |
 | `PATCH` | `/api/users/{id}` | `clinic_admin` | Обновление `full_name`, `role` (`clinic_operator`/`clinic_admin`), `is_active` сотрудника своей клиники (`404` для чужой); запрещено отключать/разжаловать себя и последнего активного админа; смена роли/статуса инкрементирует `token_version` и гасит токены; запись в `audit_logs` | implemented (CRM-18) |
 | `POST` | `/api/users/{id}/reset-password` | `clinic_admin` | Сброс пароля активного сотрудника своей клиники (`404` для чужой) через `temporary_password` (Вариант A) или `reset_link` (Вариант B, 24ч); мгновенно инкрементирует `token_version` (завершая все активные сессии сотрудника) и пишет `audit_logs` (`user.reset_password`) | implemented (CRM-18) |
-| `GET` | `/api/contacts` | `clinic_operator`, `clinic_admin`, `topmd_support` | Список контактов: для клиник — строго своя `organization_id`; для `topmd_support` — только клиники с `support_access = true` (опц. `?organization_id=rakhat`) в режиме PII Masking | implemented (CRM-3) |
-| `GET` | `/api/contacts/{id}` | `clinic_operator`, `clinic_admin`, `topmd_support` | Карточка контакта (`404` при запросе чужой клиники; PII Masking для `topmd_support`) | implemented (CRM-3) |
+| `GET` | `/api/contacts` | `clinic_operator`, `clinic_admin`, `topmd_support` | Список пациентов со счётчиком заявок и поиском `?q=` (имя, телефон в любом формате, Instagram, филиал): для клиник — строго своя `organization_id`; для `topmd_support` — только клиники с `support_access = true` (опц. `?organization_id=rakhat`), PII Masking, поиск только по филиалу | implemented (CRM-3, CRM-17) |
+| `GET` | `/api/contacts/{id}` | `clinic_operator`, `clinic_admin`, `topmd_support` | Карточка пациента: контакт + все заявки, диалоги, записи в 1С и история исправлений (`404` для чужой клиники; PII Masking для `topmd_support`) | implemented (CRM-3, CRM-17) |
+| `PATCH` | `/api/contacts/{id}` | `clinic_operator`, `clinic_admin` | Исправление имени, телефона, Instagram, языка, филиала; запись в `contact_events` и `audit_logs` (`contact.update`) | implemented (CRM-17) |
 | `POST` | `/api/contacts/{id}/reveal` | `topmd_support` | Раскрытие полного ФИО/телефона с обязательным `reason` и синхронной записью в `audit_logs` (`action = 'pii.reveal_phone'`) | implemented (CRM-3) |
 | `GET` | `/api/tasks` | `clinic_operator`, `clinic_admin`, `topmd_team` | Список задач с `project_name` и `lead_code`: клиники видят строго `scope = 'clinic'` своей `organization_id`; `topmd_team` — только `scope = 'internal'` (всех организаций, опц. `?organization_id=`) | implemented (CRM-3, CRM-9) |
 | `GET` | `/api/tasks/{id}` | `clinic_operator`, `clinic_admin`, `topmd_team` | Задача по ID с проверкой `organization_id` и `scope` (`404` при попытке клиники прочитать `internal` или чужую клинику, а `topmd_team` — задачу `clinic`) | implemented (CRM-3, CRM-9) |
@@ -57,13 +58,15 @@
 | `PATCH` | `/api/projects/{id}` | `topmd_team` | Частичное обновление `name`, `channel`, `state`, `tags`, `current_status`, `next_step` | implemented (CRM-9) |
 | `GET` | `/api/analytics/summary` | `clinic_operator`, `clinic_admin`, `topmd_team`, `topmd_support` | KPI «Аналитики» (без PII): клиники — своя организация; `topmd_team` — все (опц. `?organization_id=`); `topmd_support` — только `support_access = true` | implemented (CRM-9) |
 | `GET` | `/api/audit-logs` | `clinic_admin` | Просмотр последних записей `audit_logs` строго по своей `organization_id` (опц. `?limit=50`, макс. `200`) | implemented (CRM-3) |
-| `GET` | `/api/leads` | `clinic_operator`, `clinic_admin`, `topmd_support` | Список заявок с фильтрами `?channel=all\|voice\|wa\|ig&status=&q=` и агрегатами (`total_count`, `in_work_count`, `in_work_amount_kzt`, `by_status`); для `topmd_support` — PII Masking и только клиники с `support_access = true` | implemented (CRM-4) |
+| `GET` | `/api/leads` | `clinic_operator`, `clinic_admin`, `topmd_support` | Список заявок с фильтрами `?channel=all\|voice\|wa\|ig&status=&q=&assignee=me\|none\|<user_id>` и агрегатами (`total_count`, `in_work_count`, `in_work_amount_kzt`, `by_status`); для `topmd_support` — PII Masking и только клиники с `support_access = true` | implemented (CRM-4, CRM-19) |
 | `GET` | `/api/leads/{id}` | `clinic_operator`, `clinic_admin`, `topmd_support` | Детальная карточка заявки с `contact`, `ai_summary` и отсортированным массивом `timeline` (`lead_events`). `{id}` — UUID **или код заявки** (`L-1041`, регистр не важен) для ссылок `/leads/:code`; код ищется только в своей клинике (для поддержки — в клиниках с `support_access`), чужой/несуществующий → `404` | implemented (CRM-4, CRM-25) |
 | `POST` | `/api/leads` | `clinic_operator`, `clinic_admin` | Создание ручной заявки (`lead_type = 'Вручную'`, автокод `L-XXXX`, upsert контакта) с автосклейкой повторов того же контакта за 1 час в активную заявку (`new`/`work`/`cb`) внутри `pgx.Tx` | implemented (CRM-4) |
-| `PATCH` | `/api/leads/{id}` | `clinic_operator`, `clinic_admin` | Частичное обновление этапа (`new\|work\|cb\|done\|nocall\|ref`), суммы `amount_kzt`, ответственного (строго из той же `organization_id`), запроса `need`, `ai_summary`, `external_ref` + запись в `lead_events` в `pgx.Tx` | implemented (CRM-4) |
+| `PATCH` | `/api/leads/{id}` | `clinic_operator`, `clinic_admin` | Частичное обновление этапа (`new\|work\|cb\|done\|nocall\|ref`), суммы `amount_kzt`, ответственного (только **активный сотрудник клиники** той же `organization_id`), причины отказа `refusal_reason` (только в этапе `ref`), запроса `need`, `ai_summary`, `external_ref` + запись в `lead_events` (с именами «было → стало») в `pgx.Tx` | implemented (CRM-4, CRM-19) |
 | `POST` | `/api/leads/{id}/take` | `clinic_operator`, `clinic_admin` | Быстрое действие «Взять в работу»: `status = 'work'`, `assignee_id = currentUser`, `assignee_label = full_name` + запись в `lead_events` в `pgx.Tx` | implemented (CRM-4) |
 | `POST` | `/api/leads/{id}/done` | `clinic_operator`, `clinic_admin` | Быстрое действие «Записан»: `status = 'done'` (опц. `{note, external_ref, amount_kzt}`) + запись в `lead_events` в `pgx.Tx` | implemented (CRM-4) |
 | `POST` | `/api/leads/{id}/nocall` | `clinic_operator`, `clinic_admin` | Быстрое действие «Не дозвонились»: `status = 'nocall'` (опц. `{note}`) + запись в `lead_events` в `pgx.Tx` | implemented (CRM-4) |
+| `POST` | `/api/leads/{id}/callback` | `clinic_operator`, `clinic_admin` | «Перезвонить в…» (`{"callback_at": RFC 3339, "note"?}`): `status = 'cb'`, `callback_at`, задача клиники «Перезвонить по заявке L-XXXX» ответственному (повторный вызов переносит открытую задачу, а не плодит дубли) + `lead_events` в одной `pgx.Tx` | implemented (CRM-19) |
+| `POST` | `/api/leads/{id}/comments` | `clinic_operator`, `clinic_admin` | Комментарий к заявке (`{"text"}`, 1–2000 символов) — событие `Комментарий` в `lead_events` с автором и временем; `201` + `LeadDetailDTO` | implemented (CRM-19) |
 | `GET` | `/api/1c/catalog` | `clinic_operator`, `clinic_admin` | Каталог филиалов и врачей 1С **своей клиники** через её `topmd-middlelayer` (опц. `?branch_id=&filial=&specialty=&q=`), таймзона `Asia/Almaty`; `501` если 1С клиники не подключена | implemented (CRM-5, CRM-11) |
 | `GET` | `/api/1c/slots` | `clinic_operator`, `clinic_admin` | Свободные слоты врача своей клиники через её `topmd-middlelayer` (`?doctor=<id>&date=YYYY-MM-DD`, таймзона `Asia/Almaty`); `501` если 1С клиники не подключена | implemented (CRM-5, CRM-11) |
 | `POST` | `/api/leads/{id}/book` | `clinic_operator`, `clinic_admin` | Запись пациента в 1С своей клиники через её `topmd-middlelayer` с `idempotencyKey` и без авторетрая; запрещена при уже существующем `external_ref` (`409 already_booked`); в `pgx.Tx` сохраняет `external_ref`, ставит `status = 'done'`, пишет `lead_events` (`Запись в 1С`) и `audit_logs` (`lead.book_1c`); `501` если 1С клиники не подключена | implemented (CRM-5, CRM-11, CRM-16) |
@@ -79,6 +82,7 @@
 | `POST` | `/api/dialogs/{id}/takeover` | `clinic_operator`, `clinic_admin` | Перехват диалога у AI-бота: вызывает `OmnichannelClient.PauseBot`, переводит статус в `need_operator`, пишет событие `Перехват диалога у бота` в `lead_events` (в `pgx.Tx`) и шлёт SSE `dialog.state_changed` (+ `lead.updated`) | implemented (CRM-8) |
 | `POST` | `/api/dialogs/{id}/messages` | `clinic_operator`, `clinic_admin` | Отправка ответа оператора через `OmnichannelClient.SendMessage`, сохранение в `messages` (`sender_type = 'operator'`), обновление `last_message`/`last_message_at` и SSE `dialog.message` (`409` если диалог `closed`) | implemented (CRM-8) |
 | `POST` | `/api/dialogs/{id}/release` | `clinic_operator`, `clinic_admin` | Возврат диалога боту (`{"action":"bot"}` → `ResumeBot`, `state = 'bot'`) или закрытие (`{"action":"close"}` → `state = 'closed'`) с записью в `lead_events` и SSE `dialog.state_changed` | implemented (CRM-8) |
+| `POST` | `/api/dialogs/{id}/lead` | `clinic_operator`, `clinic_admin` | «Создать заявку» из диалога без заявки (опц. `{"need"}`, по умолчанию — последнее сообщение): заявка на пациента и канал диалога (со склейкой за 1 час), привязка `dialogs.lead_id`; `201`/`200` (`deduplicated`), `409` если у диалога уже есть заявка, `404` для чужой клиники | implemented (CRM-19) |
 
 ### 2.1. Контракт Auth API
 
@@ -126,6 +130,38 @@
     (`reason` — обязательная непустая строка; `organization_id` опционален — если не указан, поиск идёт только среди организаций с `settings.support_access = true`).
   - Response `200 OK`: возвращает раскрытый `contact` (`pii_masked: false`), синхронно записанную строку `audit_log` (`action: "pii.reveal_phone"`, `entity_type: "contact"`, `entity_id: "<contact_uuid>"`, `organization_id`, `user_id`, `created_at`) и `reason`.
   - Errors: `400 Bad Request` (пустой `reason` или невалидный UUID), `403 Forbidden` (роль не `topmd_support` или у клиники отключён `support_access`), `404 Not Found`.
+
+### 2.2.1. Контракт карточки пациента (CRM-17, `/api/contacts/*`)
+
+- **`GET /api/contacts?q=<строка>`** → `200 {"items": [ContactListItem]}`
+  - `ContactListItem` = поля контакта (`id`, `organization_id`, `display_name`, `phone`, `ig_username`, `language`, `last_filial`, `pii_masked`, `created_at`) + `leads_count` и `last_lead_at` (`null`, если заявок нет). Сортировка: по последнему обращению, затем по дате создания.
+  - Поиск для клиник: `ILIKE` по имени, телефону, Instagram и филиалу; запрос, похожий на телефон (`8 701 555 01 34`, `+7 (701) 555-01-34`, `0134`), сравнивается по цифрам (ведущая `8` → `7`). Для `topmd_support` поиск по ПДн отключён (только филиал), чтобы поиск по номеру не работал как оракул.
+- **`GET /api/contacts/{id}`** → `200 ContactDetail`:
+  ```json
+  {
+    "id": "…", "organization_id": "rakhat", "display_name": "Айгуль Нурланова", "phone": "+77015550134",
+    "ig_username": null, "language": "ru", "last_filial": "Жетысу", "pii_masked": false, "created_at": "…",
+    "leads":    [ LeadDTO, … ],
+    "dialogs":  [ { "id": "…", "lead_id": "…", "lead_code": "L-1039", "channel": "wa", "state": "bot", "last_message": "…", "last_message_at": "…" } ],
+    "bookings": [ { "id": "…", "lead_id": "…", "lead_code": "L-1039", "action": "lead.book_1c|lead.cancel_1c|lead.reschedule_1c", "kind": "Запись в 1С", "body": "…",
+                    "external_ref": "1c-rakhat-…", "previous_external_ref": "…", "doctor_name": "…", "branch_name": "…", "date": "2026-12-07", "time": "10:00", "reason": "…", "created_at": "…" } ],
+    "history":  [ { "id": "…", "kind": "contact.update", "actor_id": "…", "actor_name": "Оператор 1 (Айгерим)",
+                    "changes": [ { "field": "display_name", "from": "Айгуль Нурланова", "to": "Айгуль Нурланқызы" } ], "created_at": "…" } ]
+  }
+  ```
+  - `bookings` — события `lead_events` всех заявок пациента с `metadata.action` из `lead.book_1c`, `lead.cancel_1c`, `lead.reschedule_1c` (новые первыми). `dialogs` не содержат `external_chat_id`.
+  - Для `topmd_support`: контакт и заявки маскируются как в `/api/leads`; тексты (`need`, `ai_summary`, `body`, `last_message`, `reason`) редактируются; в `history` для полей `display_name`, `phone`, `ig_username` (и любых неизвестных полей) `from`/`to` = `null`, `masked: true`.
+  - Чужая клиника или несуществующий id → `404`; невалидный UUID → `400`; `topmd_team` → `403`.
+- **`PATCH /api/contacts/{id}`** (только `clinic_operator`, `clinic_admin` своей клиники)
+  - Request (все поля необязательны; отсутствующее поле не меняется, `""` очищает `phone` / `ig_username` / `last_filial`):
+    ```json
+    { "display_name": "Айгуль Нурланқызы", "phone": "8 701 555 01 35", "ig_username": "@aigul.n", "language": "kk", "last_filial": "Тлендиева" }
+    ```
+  - Валидация: имя непустое (пробелы схлопываются, ≤ 120 символов); телефон — 10–15 цифр, только `+ - ( ) .` и пробелы, нормализуется к `+7XXXXXXXXXX`; Instagram — латиница, цифры, `.` и `_`, нормализуется к `@lowercase`; `language` ∈ `ru`, `kk`, `en`; филиал ≤ 120 символов; должен остаться хотя бы один способ связи (телефон или Instagram).
+  - В одной транзакции: `SELECT … FOR UPDATE` контакта → `UpdateContact` → строка в `contact_events` (`kind = 'contact.update'`, `changes` = список изменённых полей `{field, from, to}`) → `audit_logs` (`action = 'contact.update'`, `entity_type = 'contact'`). Запрос без фактических изменений ничего не пишет. В логи сервера попадают только id и названия полей, без значений.
+  - Response `200 ContactDetail` (как в `GET`).
+  - Errors: `400 {"error": "<текст для оператора>", "code": "invalid_contact", "field": "phone"}`; `409 {"error": "Пациент с таким телефоном или Instagram уже есть в базе клиники", "code": "contact_conflict"}` (уникальность `contacts(organization_id, phone|ig_username)`); `403` (`topmd_support`, `topmd_team`); `404` (чужая клиника / не найден).
+- **Прежние имена и PII Masking:** после исправления имени старые тексты (таймлайн, ИИ-сводка, сообщения диалогов) всё ещё содержат прежнее имя. Поэтому для `topmd_support` прежние имена из `contact_events` (`ListContactPreviousNamesByOrg`) маскируются так же, как текущее, в `GET /api/leads`, `GET /api/leads/{id}`, `GET /api/dialogs`, `GET /api/dialogs/{id}/messages` и карточке пациента.
 
 ### 2.3. Контракт Leads API (`/api/leads/*`)
 
@@ -233,9 +269,33 @@
       "need": "УЗИ + анализы"
     }
     ```
-  - Валидирует, что `assignee_id` принадлежит той же `organization_id`, обновляет заявку и пишет событие в `lead_events` в одной `pgx.Tx`.
+  - Валидирует, что `assignee_id` — **активный сотрудник клиники** (`clinic_operator` / `clinic_admin`) той же `organization_id` (`""` снимает ответственного), обновляет заявку и пишет событие в `lead_events` в одной `pgx.Tx`. В событии назначения — имена «было → стало» (`Ответственный: Айгерим → Администратор`), в `metadata` — `from_assignee_*` / `assignee_*`.
+  - `refusal_reason` (CRM-19): `spam` | `duplicate` | `changed_mind` | `other` (`""` — снять). Допустим только вместе с `status = 'ref'` или для заявки уже в `ref`, иначе `400`. При выходе из `ref` причина обнуляется, при выходе из `cb` — `callback_at` (это делает SQL `UpdateLead` / `UpdateLeadStatus`, поэтому правило работает для всех путей смены этапа, включая быстрые действия и 1С).
   - Response `200 OK`: `LeadDetailDTO` с обновлённым `timeline`.
   - Errors: `400 Bad Request`, `403 Forbidden`, `404 Not Found`.
+
+- **CRM-19: поля `LeadDTO` и `LeadEventDTO`**
+  - `LeadDTO.callback_at` (`string | null`, RFC 3339 UTC) и `LeadDTO.refusal_reason` (`string | null`).
+  - `LeadEventDTO.actor_name` — имя сотрудника-автора события (`LEFT JOIN users` в рамках той же организации); пусто для бота/системы. UI показывает его вместо «Оператор». Имена сотрудников — не ПДн пациента и не маскируются для `topmd_support`.
+  - `DialogMessageDTO.sender_name` — имя оператора для `sender_type = 'operator'` (в `GET /api/dialogs/{id}/messages` и ответе `POST /api/dialogs/{id}/messages`).
+
+- **`GET /api/leads?assignee=`** (CRM-19): `me` — заявки текущего пользователя, `none` — без ответственного, `<user_id>` — конкретного сотрудника; неверное значение → `400`. Сочетается со `status=`, например «Мои → Перезвон»: `?assignee=me&status=cb`. Сортировка списка (новые / старые / изменённые / сумма / время перезвона) выполняется на клиенте.
+
+- **`POST /api/leads/{id}/callback`** (только `clinic_operator`, `clinic_admin`)
+  - Request: `{"callback_at": "2026-12-07T10:00:00Z", "note": "просила после обеда"}`. Время — в будущем (допуск 5 минут) и не дальше 180 дней, иначе `400`.
+  - В одной `pgx.Tx`: `status = 'cb'`, `callback_at`; если ответственного нет — им становится текущий пользователь; задача `tasks` (`scope = 'clinic'`, `lead_id`, `due_at = callback_at`, исполнитель = ответственный, заголовок без ПДн: «Перезвонить по заявке L-1041»). Открытая задача с тем же заголовком переносится (`RescheduleOpenLeadTask`), а не дублируется. Событие `Перезвон` в `lead_events` (`metadata.action = 'lead.callback'`).
+  - Заявка с активной записью в 1С (`done` + `external_ref`) → `400`: сначала отмена записи.
+  - Response `200 OK`: `LeadDetailDTO`. Errors: `400`, `403` (`topmd_support`), `404` (чужая клиника).
+
+- **`POST /api/leads/{id}/comments`** (только `clinic_operator`, `clinic_admin`)
+  - Request: `{"text": "Пациентка просит женщину-врача"}` (после `trim` 1–2000 символов).
+  - Пишет событие `Комментарий` (`metadata.action = 'lead.comment'`) и обновляет `updated_at`. Текст комментария в логи не попадает. Для `topmd_support` тексты таймлайна, как и раньше, проходят PII-редактирование.
+  - Response `201 Created`: `LeadDetailDTO`. Errors: `400`, `403`, `404`.
+
+- **`POST /api/dialogs/{id}/lead`** (только `clinic_operator`, `clinic_admin`)
+  - Request (опционально): `{"need": "..."}`; по умолчанию `need` = последнее сообщение диалога.
+  - Создаёт заявку через обычный `POST /api/leads`-путь (`contact_id` и `channel` диалога, склейка повторов за 1 час), затем привязывает `dialogs.lead_id` только если он пуст (`LinkDialogLead`) и пишет событие `Связь с диалогом`.
+  - Response `201 Created` / `200 OK` (`deduplicated: true`): `CreateLeadResult`. Errors: `404` (чужая клиника), `409` (у диалога уже есть заявка).
 
 - **Быстрые действия** (только `clinic_operator`, `clinic_admin`, в `pgx.Tx` + запись в `lead_events`):
   - `POST /api/leads/{id}/take` — переводит в `status = 'work'`, назначает `assignee_id` / `assignee_label` текущего пользователя.
@@ -403,11 +463,13 @@ SPA-роутер (`frontend/src/lib/router.ts`, `history.pushState`, без ст
 
 | Адрес | Что открывается |
 | :--- | :--- |
-| `/leads` | Заявки. Query: `view=list` (по умолчанию канбан), `channel=voice\|wa\|ig`, `org=<organization_id>` (только `topmd_support`) |
+| `/leads` | Заявки. Query: `view=list` (по умолчанию канбан), `channel=voice\|wa\|ig`, `org=<organization_id>` (только `topmd_support`); CRM-19: `stage=new\|work\|cb\|done\|nocall\|ref`, `assignee=me\|none\|<user_id>` (только клиники), `sort=old\|updated\|amount\|callback` (по умолчанию — сначала новые) |
 | `/leads/:code` | Заявки + карточка заявки `:code` (`L-1041`); те же query. Чужая или несуществующая заявка → «Заявка не найдена» |
+| `/contacts` | Контакты (CRM-17): список пациентов; фильтр — строка поиска в шапке (на этом разделе она ищет на месте, без перехода в «Заявки») |
+| `/contacts/:id` | Карточка пациента по UUID контакта: заявки (клик → `/leads/:code`), записи в 1С, диалоги, история исправлений, форма «Исправить данные». Query `org=<organization_id>` — только `topmd_support`. Чужой или несуществующий пациент → «Пациент не найден». Из карточки заявки ведёт кнопка «Карточка пациента» |
 | `/login?next=<путь>` | Вход; после входа возврат на `next` (только относительные пути приложения, не `//…` и не внешние адреса) |
 
-Открытие и закрытие карточки добавляют запись в историю браузера (работают «назад»/«вперёд»); смена вида и фильтров заменяет текущую запись. Следующие разделы добавляют свои вложенные пути (`/contacts/:id`, `/tasks/:id`) через `params` из `useAppRouter()`.
+Открытие и закрытие карточки добавляют запись в историю браузера (работают «назад»/«вперёд»); смена вида и фильтров заменяет текущую запись. Следующие разделы добавляют свои вложенные пути (например, `/tasks/:id`) через `params` из `useAppRouter()`.
 
 ## 3. Внешние интеграции (исходящие)
 

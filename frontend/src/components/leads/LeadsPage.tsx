@@ -10,6 +10,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmLeaveDoneDialog } from "@/components/leads/ConfirmLeaveDoneDialog";
 import { CreateLeadModal } from "@/components/leads/CreateLeadModal";
 import { LeadDrawer } from "@/components/leads/LeadDrawer";
+import {
+  LeadFiltersBar,
+  parseLeadSort,
+  parseLeadStage,
+  sortLeads,
+  type LeadSort,
+} from "@/components/leads/LeadFiltersBar";
+import { useStaffOptions } from "@/components/leads/useStaffOptions";
 import { LeadsKanban } from "@/components/leads/LeadsKanban";
 import { LeadsTable } from "@/components/leads/LeadsTable";
 import { Button } from "@/components/ui/button";
@@ -77,15 +85,28 @@ export function LeadsPage({
   const channelFilter: ChannelFilter =
     CHANNEL_FILTERS.find((item) => item.id === channelParam)?.id ?? "all";
   const supportOrgFilter = isSupport ? (query.get("org") ?? "") : "";
+  // CRM-19: stage / responsible / sort filters, also kept in the URL.
+  const stageFilter = parseLeadStage(query.get("stage"));
+  const assigneeFilter = canEdit ? (query.get("assignee") ?? "") : "";
+  const sortOrder: LeadSort = parseLeadSort(query.get("sort"));
+  const staffOptions = useStaffOptions(user);
 
   const listQuery = useMemo(
     () => ({
       view: viewMode === "list" ? "list" : null,
       channel: channelFilter !== "all" ? channelFilter : null,
       org: supportOrgFilter || null,
+      stage: stageFilter || null,
+      assignee: assigneeFilter || null,
+      sort: sortOrder !== "new" ? sortOrder : null,
     }),
-    [viewMode, channelFilter, supportOrgFilter],
+    [viewMode, channelFilter, supportOrgFilter, stageFilter, assigneeFilter, sortOrder],
   );
+  const hasActiveFilters =
+    channelFilter !== "all" ||
+    stageFilter !== "" ||
+    assigneeFilter !== "" ||
+    sortOrder !== "new";
 
   const goToLeads = useCallback(
     (
@@ -110,6 +131,18 @@ export function LeadsPage({
     goToLeads(selectedLeadCode, { channel: channel !== "all" ? channel : null }, { replace: true });
   const setSupportOrgFilter = (org: string) =>
     goToLeads(selectedLeadCode, { org: org || null }, { replace: true });
+  const setStageFilter = (stage: LeadStageId | "") =>
+    goToLeads(selectedLeadCode, { stage: stage || null }, { replace: true });
+  const setAssigneeFilter = (assignee: string) =>
+    goToLeads(selectedLeadCode, { assignee: assignee || null }, { replace: true });
+  const setSortOrder = (sort: LeadSort) =>
+    goToLeads(selectedLeadCode, { sort: sort !== "new" ? sort : null }, { replace: true });
+  const resetFilters = () =>
+    goToLeads(
+      selectedLeadCode,
+      { channel: null, stage: null, assignee: null, sort: null },
+      { replace: true },
+    );
 
   const openLead = (leadId: string) => {
     const lead = leads.find((item) => item.id === leadId);
@@ -138,6 +171,8 @@ export function LeadsPage({
     try {
       const data = await listLeads({
         channel: channelFilter,
+        status: stageFilter,
+        assignee: assigneeFilter,
         q: debouncedQuery,
         organizationId: isSupport ? supportOrgFilter : undefined,
       });
@@ -146,7 +181,12 @@ export function LeadsPage({
       setAggregates(data.aggregates);
 
       // Update global sidebar badge for new leads when unfiltered
-      if (channelFilter === "all" && !debouncedQuery.trim()) {
+      if (
+        channelFilter === "all" &&
+        !stageFilter &&
+        !assigneeFilter &&
+        !debouncedQuery.trim()
+      ) {
         onBadgesSync(data.aggregates?.by_status?.new?.count ?? 0);
       }
     } catch (err) {
@@ -164,6 +204,8 @@ export function LeadsPage({
   }, [
     canViewLeads,
     channelFilter,
+    stageFilter,
+    assigneeFilter,
     debouncedQuery,
     isSupport,
     supportOrgFilter,
@@ -295,6 +337,7 @@ export function LeadsPage({
       )?.id ?? null)
     : null;
 
+  const sortedLeads = sortLeads(leads, sortOrder);
   const totalCount = aggregates?.total_count ?? leads.length;
   const inWorkCount = aggregates?.in_work_count ?? 0;
   const inWorkAmount = aggregates?.in_work_amount_kzt ?? 0;
@@ -443,6 +486,32 @@ export function LeadsPage({
           </div>
         </div>
 
+        <LeadFiltersBar
+          stage={stageFilter}
+          assignee={assigneeFilter}
+          sort={sortOrder}
+          showAssignee={canEdit}
+          staff={staffOptions}
+          hasActiveFilters={hasActiveFilters}
+          onStageChange={setStageFilter}
+          onAssigneeChange={setAssigneeFilter}
+          onSortChange={setSortOrder}
+          onReset={resetFilters}
+        />
+
+        {!loading && leads.length === 0 && hasActiveFilters && (
+          <div className="rounded-xl border border-dashed border-default px-3.5 py-3 text-center text-xs text-muted">
+            По выбранным фильтрам заявок нет.{" "}
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="font-medium text-primary hover:underline cursor-pointer"
+            >
+              Сбросить фильтры
+            </button>
+          </div>
+        )}
+
         {isSupport && (
           <div className="flex items-center gap-2 rounded-xl border border-primary/20 bg-surface px-3.5 py-2 text-xs text-body shadow-2xs">
             <Shield className="h-3.5 w-3.5 text-primary" />
@@ -485,7 +554,7 @@ export function LeadsPage({
         </div>
       ) : viewMode === "kanban" ? (
         <LeadsKanban
-          leads={leads}
+          leads={sortedLeads}
           aggregates={aggregates}
           selectedLeadId={selectedLeadId}
           canEdit={canEdit}
@@ -502,7 +571,7 @@ export function LeadsPage({
         />
       ) : (
         <LeadsTable
-          leads={leads}
+          leads={sortedLeads}
           selectedLeadId={selectedLeadId}
           onSelectLead={(leadId) => {
             onInteract?.();

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -40,6 +42,20 @@ type updateLeadRequest struct {
 	AssigneeID    *string `json:"assignee_id,omitempty"`
 	AssigneeLabel *string `json:"assignee_label,omitempty"`
 	ExternalRef   *string `json:"external_ref,omitempty"`
+	RefusalReason *string `json:"refusal_reason,omitempty"`
+}
+
+type leadCallbackRequest struct {
+	CallbackAt string `json:"callback_at"`
+	Note       string `json:"note,omitempty"`
+}
+
+type leadCommentRequest struct {
+	Text string `json:"text"`
+}
+
+type leadFromDialogRequest struct {
+	Need string `json:"need,omitempty"`
 }
 
 type quickActionRequest struct {
@@ -65,6 +81,7 @@ func (h *leadHandler) List(w http.ResponseWriter, r *http.Request) {
 		Channel:        r.URL.Query().Get("channel"),
 		Status:         r.URL.Query().Get("status"),
 		Query:          r.URL.Query().Get("q"),
+		Assignee:       r.URL.Query().Get("assignee"),
 		RequestedOrgID: requestedOrgID,
 	})
 	if err != nil {
@@ -165,6 +182,7 @@ func (h *leadHandler) Update(w http.ResponseWriter, r *http.Request) {
 		AssigneeID:    req.AssigneeID,
 		AssigneeLabel: req.AssigneeLabel,
 		ExternalRef:   req.ExternalRef,
+		RefusalReason: req.RefusalReason,
 	})
 	if err != nil {
 		writeServiceError(w, err)
@@ -273,4 +291,95 @@ func decodeOptionalJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 		return service.ErrBadRequest
 	}
 	return nil
+}
+
+// Callback handles POST /api/leads/{id}/callback (CRM-19): stage «Перезвонить», time and auto-task.
+func (h *leadHandler) Callback(w http.ResponseWriter, r *http.Request) {
+	principal, ok := service.PrincipalFromContext(r.Context())
+	if !ok || h.svc == nil {
+		writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "unauthorized"})
+		return
+	}
+	leadID, err := service.ParseUUID(chi.URLParam(r, "id"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	var req leadCallbackRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	callbackAt, err := time.Parse(time.RFC3339, strings.TrimSpace(req.CallbackAt))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "callback_at must be an RFC 3339 timestamp"})
+		return
+	}
+	detail, err := h.svc.SetLeadCallback(r.Context(), principal, leadID, service.SetLeadCallbackInput{
+		CallbackAt: callbackAt,
+		Note:       req.Note,
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, detail)
+}
+
+// AddComment handles POST /api/leads/{id}/comments (CRM-19).
+func (h *leadHandler) AddComment(w http.ResponseWriter, r *http.Request) {
+	principal, ok := service.PrincipalFromContext(r.Context())
+	if !ok || h.svc == nil {
+		writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "unauthorized"})
+		return
+	}
+	leadID, err := service.ParseUUID(chi.URLParam(r, "id"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	var req leadCommentRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	detail, err := h.svc.AddLeadComment(r.Context(), principal, leadID, req.Text)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, detail)
+}
+
+// CreateFromDialog handles POST /api/dialogs/{id}/lead (CRM-19).
+func (h *leadHandler) CreateFromDialog(w http.ResponseWriter, r *http.Request) {
+	principal, ok := service.PrincipalFromContext(r.Context())
+	if !ok || h.svc == nil {
+		writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "unauthorized"})
+		return
+	}
+	dialogID, err := service.ParseUUID(chi.URLParam(r, "id"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	var req leadFromDialogRequest
+	if err := decodeOptionalJSON(w, r, &req); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	res, err := h.svc.CreateLeadFromDialog(r.Context(), principal, dialogID, service.CreateLeadFromDialogInput{Need: req.Need})
+	if err != nil {
+		if errors.Is(err, service.ErrDialogHasLead) {
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "dialog already has a lead"})
+			return
+		}
+		writeServiceError(w, err)
+		return
+	}
+	status := http.StatusCreated
+	if res.Deduplicated {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, res)
 }

@@ -59,7 +59,7 @@ type BookingStore interface {
 	GetUserByID(ctx context.Context, arg sqlc.GetUserByIDParams) (sqlc.User, error)
 	UpdateLead(ctx context.Context, arg sqlc.UpdateLeadParams) (sqlc.Lead, error)
 	CreateLeadEvent(ctx context.Context, arg sqlc.CreateLeadEventParams) (sqlc.LeadEvent, error)
-	ListLeadEventsByLead(ctx context.Context, arg sqlc.ListLeadEventsByLeadParams) ([]sqlc.LeadEvent, error)
+	ListLeadEventsByLead(ctx context.Context, arg sqlc.ListLeadEventsByLeadParams) ([]sqlc.ListLeadEventsByLeadRow, error)
 	CreateAuditLog(ctx context.Context, arg sqlc.CreateAuditLogParams) (sqlc.AuditLog, error)
 }
 

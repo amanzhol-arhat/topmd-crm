@@ -68,7 +68,7 @@ type WebhookStore interface {
 	CreateLead(ctx context.Context, arg sqlc.CreateLeadParams) (sqlc.Lead, error)
 	UpdateLead(ctx context.Context, arg sqlc.UpdateLeadParams) (sqlc.Lead, error)
 	TouchLeadUpdatedAt(ctx context.Context, arg sqlc.TouchLeadUpdatedAtParams) (sqlc.Lead, error)
-	ListLeadEventsByLead(ctx context.Context, arg sqlc.ListLeadEventsByLeadParams) ([]sqlc.LeadEvent, error)
+	ListLeadEventsByLead(ctx context.Context, arg sqlc.ListLeadEventsByLeadParams) ([]sqlc.ListLeadEventsByLeadRow, error)
 	CreateLeadEvent(ctx context.Context, arg sqlc.CreateLeadEventParams) (sqlc.LeadEvent, error)
 	GetDialogByExternalChatID(ctx context.Context, arg sqlc.GetDialogByExternalChatIDParams) (sqlc.Dialog, error)
 	UpsertDialogByExternalChat(ctx context.Context, arg sqlc.UpsertDialogByExternalChatParams) (sqlc.Dialog, error)

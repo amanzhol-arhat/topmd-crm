@@ -352,10 +352,10 @@ func (f *httpWebhookFakeStore) TouchLeadUpdatedAt(_ context.Context, arg sqlc.To
 	return l, nil
 }
 
-func (f *httpWebhookFakeStore) ListLeadEventsByLead(_ context.Context, arg sqlc.ListLeadEventsByLeadParams) ([]sqlc.LeadEvent, error) {
+func (f *httpWebhookFakeStore) ListLeadEventsByLead(_ context.Context, arg sqlc.ListLeadEventsByLeadParams) ([]sqlc.ListLeadEventsByLeadRow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]sqlc.LeadEvent(nil), f.events[service.FormatUUID(arg.LeadID)]...), nil
+	return leadEventRows(f.events[service.FormatUUID(arg.LeadID)]), nil
 }
 
 func (f *httpWebhookFakeStore) CreateLeadEvent(_ context.Context, arg sqlc.CreateLeadEventParams) (sqlc.LeadEvent, error) {
@@ -828,4 +828,16 @@ func TestSSE_TenantIsolationAndSupportPIIMasking(t *testing.T) {
 			}
 		}
 	}
+}
+
+// leadEventRows adapts stored fake events to the ListLeadEventsByLead row type (CRM-19 actor_name).
+func leadEventRows(evs []sqlc.LeadEvent) []sqlc.ListLeadEventsByLeadRow {
+	out := make([]sqlc.ListLeadEventsByLeadRow, 0, len(evs))
+	for _, e := range evs {
+		out = append(out, sqlc.ListLeadEventsByLeadRow{
+			ID: e.ID, LeadID: e.LeadID, ActorType: e.ActorType, ActorID: e.ActorID,
+			Kind: e.Kind, Body: e.Body, Metadata: e.Metadata, CreatedAt: e.CreatedAt,
+		})
+	}
+	return out
 }

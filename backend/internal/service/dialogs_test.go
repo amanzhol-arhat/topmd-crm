@@ -660,3 +660,15 @@ func TestDialogServiceTenantIsolationAndPIIMasking(t *testing.T) {
 		t.Fatalf("expected ErrForbidden for support ReleaseDialog, got %v", err)
 	}
 }
+
+func (s *fakeDialogStore) ListUserNamesByOrg(_ context.Context, orgID string) ([]sqlc.ListUserNamesByOrgRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]sqlc.ListUserNamesByOrgRow, 0)
+	for _, u := range s.users {
+		if u.OrganizationID == orgID {
+			out = append(out, sqlc.ListUserNamesByOrgRow{ID: u.ID, FullName: u.FullName})
+		}
+	}
+	return out, nil
+}

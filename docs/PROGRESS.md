@@ -2,6 +2,32 @@
 
 > После завершения каждого тикета дописывайте короткую запись сверху: дата, тикет, что сделано и какие файлы затронуты (см. `AGENTS.md`).
 
+## 2026-12-06 — CRM-19 (TOP-23): Работа оператора с заявками — ответственный, перезвон, комментарии, фильтры
+- **Схема БД (`backend/migrations/20261206170000_lead_callback_refusal.sql`, `docs/DB_SCHEMA.sql`):** в `leads` добавлены `callback_at TIMESTAMPTZ` и `refusal_reason` (`CHECK spam|duplicate|changed_mind|other`), индекс `idx_leads_org_assignee`.
+- **SQL / sqlc (`backend/internal/db/queries/{leads,users,dialogs,tasks}.sql`):**
+  - Все выборки `leads` отдают новые поля; `ListLeadsWithContactFiltered` получил фильтр `assignee_filter` (`''` / `none` / UUID).
+  - `UpdateLead` и `UpdateLeadStatus` обнуляют `callback_at` вне этапа `cb` и `refusal_reason` вне `ref` — правило действует для всех путей смены этапа (PATCH, быстрые действия, 1С, вебхуки).
+  - `ListLeadEventsByLead` отдаёт `actor_name` (`LEFT JOIN users` в той же организации).
+  - Новые запросы: `UpdateLeadCallbackAt`, `UpdateLeadRefusalReason`, `RescheduleOpenLeadTask`, `ListUserNamesByOrg`, `LinkDialogLead`. Все фильтруются по `organization_id`.
+- **API (`backend/internal/service/{lead_operator,leads,dialogs}.go`, `backend/internal/http/{leads,router}.go`):**
+  - `POST /api/leads/{id}/callback`: этап «Перезвонить», время и авто-задача ответственному. Повтор переносит задачу, дубль не создаётся; в заголовке задачи нет ПДн.
+  - `POST /api/leads/{id}/comments`: комментарий с автором и временем.
+  - `POST /api/dialogs/{id}/lead`: «Создать заявку» из диалога, привязка `dialogs.lead_id`, `409` при гонке.
+  - `GET /api/leads?assignee=me|none|<id>`.
+  - `PATCH /api/leads/{id}` принимает `refusal_reason`. Ответственным может быть только активный сотрудник клиники. История назначения показывает имена «было → стало».
+  - Имя оператора отдаётся в `LeadEventDTO.actor_name` и `DialogMessageDTO.sender_name`.
+- **Frontend:**
+  - `components/leads/{LeadFiltersBar,LeadOperatorPanel,useStaffOptions}.tsx|ts` (новые), `LeadsPage.tsx`, `LeadDrawer.tsx`, `dialogs/DialogsPage.tsx`, `lib/api.ts`, `types/crm.ts`.
+  - Фильтры «Мои», этап, ответственный, сортировка и «Сбросить фильтры»; состояние хранится в URL (`stage`, `assignee`, `sort`).
+  - В карточке заявки: выбор ответственного, «Перезвонить в…» (время по Алматы), причина отказа, комментарии.
+  - Имена авторов в истории и переписке. Кнопка «Создать заявку» в диалоге без заявки.
+  - `topmd_support` остаётся только в режиме чтения.
+- **Тесты:**
+  - Новые: `backend/internal/http/lead_operator_test.go`, `frontend/src/components/leads/LeadOperator.test.tsx`.
+  - Обновлены: `DialogsPage.test.tsx`, `http/dialogs_test.go` и фейки сторов.
+  - Покрыто: перезвон на 15:00 → задача → фильтр «Мои → Перезвон»; переназначение админом с именами в истории; изоляция клиник, RBAC и валидация.
+- **После мержа:** выполнить `make migrate` на рабочей базе (новые колонки `leads`).
+
 ## 2026-12-06 — CRM-20 (TOP-24): Задачи — карточка и редактирование, исполнитель из сотрудников, удаление своей задачи оператором и связь с заявкой
 - **Backend (`backend/internal/service/tasks.go`, `backend/internal/http/router.go`, `backend/internal/http/modules_test.go`):**
   - Разрешено удаление **своей** задачи (`assignee_id = currentUser`) для роли `clinic_operator` в `DELETE /api/tasks/{id}` (`204 No Content`); попытка удалить задачу коллеги или неназначенную задачу → `403 Forbidden`, чужую клинику или `scope = 'internal'` → `404 Not Found`. Схема БД не менялась.
@@ -16,6 +42,23 @@
   - `frontend/src/components/tasks/TasksPage.test.tsx`, `frontend/src/components/leads/LeadsPage.test.tsx` — тесты карточки редактирования, фильтра «Мои», удаления своей задачи оператором, перехода по коду заявки `/leads/L-1041` и создания задачи из `LeadDrawer`.
   - Обновлены `docs/CONTRACTS.md` (разделы 2 и 2.6) и `docs/PROGRESS.md`.
   - `make check` + `cd frontend && npm run build` — `0` ошибок, `0` вбитых hex-цветов.
+
+## 2026-12-06 — CRM-17 (TOP-21): Раздел «Контакты» и исправление данных пациента
+- **Схема БД (`backend/migrations/20261206150000_contact_events.sql`, `docs/DB_SCHEMA.sql`):**
+  - Новая таблица `contact_events` (история исправлений: `kind = 'contact.update'`, `changes` = `[{field, from, to}]`) и индексы `idx_contact_events_contact`, `idx_dialogs_contact`. `contact_events` добавлена в список доменных таблиц сенсора `scripts/check-tenancy.sh`.
+- **SQL / sqlc (`backend/internal/db/queries/contacts.sql`):** `GetContactByIDForUpdate`, `ListContactsWithStatsFiltered` (поиск по имени, телефону по цифрам, Instagram, филиалу + счётчик заявок), `ListLeadsByContact`, `ListDialogsByContact`, `ListLeadEventsByContactAndActions` (записи/отмены/переносы 1С), `CreateContactEvent`, `ListContactEventsByContact`, `ListContactPreviousNamesByOrg`. Все запросы фильтруются по `organization_id`.
+- **Backend API (`backend/internal/service/contacts.go`, `contact_card.go`, `backend/internal/http/contacts.go`, `router.go`, `cmd/server/main.go`):**
+  - `GET /api/contacts?q=` — список со счётчиком заявок и поиском; для `topmd_support` поиск по ПДн отключён (только филиал), данные маскированы.
+  - `GET /api/contacts/{id}` — карточка: контакт + заявки, диалоги (без `external_chat_id`), записи в 1С и история исправлений; чужая клиника → `404`.
+  - `PATCH /api/contacts/{id}` (`clinic_operator`, `clinic_admin`) — исправление имени, телефона, Instagram, языка, филиала с валидацией (`400` + `field`), `409 contact_conflict` при дубле телефона/Instagram; в одной транзакции `FOR UPDATE` → `UpdateContact` → `contact_events` → `audit_logs` (`contact.update`); без фактических изменений ничего не пишется; в логи — только id и названия полей.
+  - **PII Masking после переименования:** прежние имена из `contact_events` маскируются для `topmd_support` так же, как текущее, в `GET /api/leads`, `GET /api/leads/{id}` (таймлайн и metadata), `GET /api/dialogs`, `GET /api/dialogs/{id}/messages` и карточке пациента (без этого старые тексты выдавали прежнее имя).
+- **Frontend (`frontend/src/components/contacts/{ContactsPage,ContactCard,contactUtils}.tsx`, `App.tsx`, `AppShell.tsx`, `LeadDrawer.tsx`, `lib/api.ts`, `types/crm.ts`, `PlaceholderSection.tsx`):**
+  - Экран «Контакты» вместо заглушки: таблица пациентов (телефон / Instagram, филиал, число заявок, последнее обращение), поиск строкой в шапке прямо в разделе, карточка по адресу `/contacts/:id` с заявками (переход в `/leads/:code`), записями в 1С, диалогами, историей изменений и формой «Исправить данные» (ошибки API подсвечивают поле).
+  - Для `topmd_support` — только чтение, маскированные данные и раскрытие PII с причиной (как в заявках); для `topmd_team` раздел недоступен.
+  - В карточке заявки — кнопка «Карточка пациента».
+- **Тесты:** `backend/internal/http/contacts_test.go` (поиск, изоляция `rakhat`/`ndda` по списку и прямой ссылке, RBAC, маскирование, история, аудит, валидация, конфликт, отсутствие утечки прежнего имени), `backend/internal/service/contact_card_test.go`, `frontend/src/components/contacts/ContactsPage.test.tsx`, тест ссылки в `LeadsPage.test.tsx`.
+- **Проверка:** живое QA на отдельной базе `topmd_crm_crm17` (миграция up/down/up, сидер, curl под всеми ролями, запись в 1С через fixtures, проверка `audit_logs`/`contact_events` через `psql`, отсутствие ПДн в логах сервера; база удалена после проверки). `make check` + `cd frontend && npm run build` — `0` ошибок.
+- **После мержа:** выполнить `make migrate` на рабочей базе (новая таблица `contact_events`).
 
 ## 2026-12-06 — CRM-18 (TOP-22): Администрирование клиники — сотрудники, пароли (A+B) и мгновенная инвалидация сессий
 - **БД и `sqlc` (`backend/migrations/20261206120000_user_management_and_tokens.sql`, `backend/internal/db/queries/users.sql` → `sqlc/`, `docs/DB_SCHEMA.sql`):**

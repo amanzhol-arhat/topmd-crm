@@ -33,6 +33,8 @@ type fakeSecurityStore struct {
 	tasks     map[string]sqlc.Task
 	auditLogs []sqlc.AuditLog
 	auditSeq  int
+	// contactEvents holds the CRM-17 patient data correction history (see contacts_test.go).
+	contactEvents []sqlc.ContactEvent
 }
 
 func newFakeSecurityStore(t *testing.T) *fakeSecurityStore {
@@ -690,4 +692,16 @@ func TestSupportPIIMaskingAndRevealAudit(t *testing.T) {
 	if len(auditResp.Items) != 1 || auditResp.Items[0].Action != service.ActionPIIRevealPhone {
 		t.Fatalf("expected 1 pii.reveal_phone entry for rakhat admin, got %+v", auditResp.Items)
 	}
+}
+
+func (s *fakeSecurityStore) ListUserNamesByOrg(_ context.Context, orgID string) ([]sqlc.ListUserNamesByOrgRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]sqlc.ListUserNamesByOrgRow, 0)
+	for _, u := range s.users {
+		if u.OrganizationID == orgID {
+			out = append(out, sqlc.ListUserNamesByOrgRow{ID: u.ID, FullName: u.FullName})
+		}
+	}
+	return out, nil
 }

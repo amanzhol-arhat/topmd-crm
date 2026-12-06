@@ -69,8 +69,16 @@ type LeadStore interface {
 	CreateLead(ctx context.Context, arg sqlc.CreateLeadParams) (sqlc.Lead, error)
 	UpdateLead(ctx context.Context, arg sqlc.UpdateLeadParams) (sqlc.Lead, error)
 	TouchLeadUpdatedAt(ctx context.Context, arg sqlc.TouchLeadUpdatedAtParams) (sqlc.Lead, error)
-	ListLeadEventsByLead(ctx context.Context, arg sqlc.ListLeadEventsByLeadParams) ([]sqlc.LeadEvent, error)
+	ListLeadEventsByLead(ctx context.Context, arg sqlc.ListLeadEventsByLeadParams) ([]sqlc.ListLeadEventsByLeadRow, error)
 	CreateLeadEvent(ctx context.Context, arg sqlc.CreateLeadEventParams) (sqlc.LeadEvent, error)
+	ListContactPreviousNamesByOrg(ctx context.Context, organizationID string) ([]sqlc.ListContactPreviousNamesByOrgRow, error)
+	// CRM-19: callback, refusal reason, auto-task, actor names and lead from dialog.
+	UpdateLeadCallbackAt(ctx context.Context, arg sqlc.UpdateLeadCallbackAtParams) (sqlc.Lead, error)
+	UpdateLeadRefusalReason(ctx context.Context, arg sqlc.UpdateLeadRefusalReasonParams) (sqlc.Lead, error)
+	CreateTask(ctx context.Context, arg sqlc.CreateTaskParams) (sqlc.Task, error)
+	RescheduleOpenLeadTask(ctx context.Context, arg sqlc.RescheduleOpenLeadTaskParams) (int64, error)
+	GetDialogByID(ctx context.Context, arg sqlc.GetDialogByIDParams) (sqlc.Dialog, error)
+	LinkDialogLead(ctx context.Context, arg sqlc.LinkDialogLeadParams) (int64, error)
 }
 
 // LeadTxRunner executes a callback inside a database transaction with a tx-bound LeadStore.
@@ -127,6 +135,8 @@ type LeadDTO struct {
 	AssigneeID     string     `json:"assignee_id,omitempty"`
 	AssigneeLabel  string     `json:"assignee_label"`
 	ExternalRef    *string    `json:"external_ref,omitempty"`
+	CallbackAt     *time.Time `json:"callback_at"`
+	RefusalReason  *string    `json:"refusal_reason"`
 	Contact        ContactDTO `json:"contact"`
 	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
@@ -138,6 +148,7 @@ type LeadEventDTO struct {
 	LeadID    string          `json:"lead_id"`
 	ActorType string          `json:"actor_type"`
 	ActorID   string          `json:"actor_id,omitempty"`
+	ActorName string          `json:"actor_name,omitempty"`
 	Kind      string          `json:"kind"`
 	Body      string          `json:"body"`
 	Metadata  json.RawMessage `json:"metadata"`
@@ -182,6 +193,8 @@ type ListLeadsFilter struct {
 	Status         string
 	Query          string
 	RequestedOrgID string
+	// Assignee: "" — все, "me" — текущий пользователь, "none" — без ответственного, иначе UUID сотрудника.
+	Assignee string
 }
 
 // CreateLeadInput specifies payload fields for creating (or deduplicating) a lead.
@@ -211,6 +224,8 @@ type UpdateLeadInput struct {
 	AssigneeID    *string
 	AssigneeLabel *string
 	ExternalRef   *string
+	// RefusalReason is applied when the lead is (or becomes) «Отказ»: spam, duplicate, changed_mind, other.
+	RefusalReason *string
 }
 
 // QuickActionInput holds optional fields for /done and /nocall quick actions.
@@ -369,6 +384,22 @@ func (s *LeadService) ListLeads(ctx context.Context, p Principal, filter ListLea
 
 	query := strings.TrimSpace(filter.Query)
 
+	assigneeFilter := strings.ToLower(strings.TrimSpace(filter.Assignee))
+	switch assigneeFilter {
+	case "", "none":
+	case "me":
+		if !p.UserID.Valid {
+			return LeadListResult{}, fmt.Errorf("%w: assignee=me requires a user", ErrBadRequest)
+		}
+		assigneeFilter = FormatUUID(p.UserID)
+	default:
+		parsed, err := ParseUUID(assigneeFilter)
+		if err != nil {
+			return LeadListResult{}, fmt.Errorf("%w: invalid assignee", ErrBadRequest)
+		}
+		assigneeFilter = FormatUUID(parsed)
+	}
+
 	var (
 		orgIDs    []string
 		masked    bool
@@ -400,12 +431,23 @@ func (s *LeadService) ListLeads(ctx context.Context, p Principal, filter ListLea
 			Status:         status,
 			Query:          query,
 			SearchPii:      searchPII,
+			AssigneeFilter: assigneeFilter,
 		})
 		if err != nil {
 			return LeadListResult{}, fmt.Errorf("list leads for org %s: %w", orgID, err)
 		}
+		var aliases contactNameAliases
+		if masked && len(rows) > 0 {
+			if aliases, err = loadContactNameAliases(ctx, s.store, orgID); err != nil {
+				return LeadListResult{}, err
+			}
+		}
 		for _, r := range rows {
-			items = append(items, leadRowToDTO(r, masked))
+			dto := leadRowToDTO(r, masked)
+			if masked {
+				aliases.redactLead(&dto, r.ContactID, r.ContactPhone)
+			}
+			items = append(items, dto)
 		}
 	}
 
@@ -501,10 +543,11 @@ func (s *LeadService) GetLead(ctx context.Context, p Principal, leadID pgtype.UU
 		if err != nil {
 			return LeadDetailDTO{}, fmt.Errorf("list lead events: %w", err)
 		}
-		return LeadDetailDTO{
+		detail := LeadDetailDTO{
 			LeadDTO:  leadDetailRowToDTO(row, false),
 			Timeline: toLeadEventDTOs(events),
-		}, nil
+		}
+		return detail, nil
 
 	case RoleTopMDSupport:
 		orgIDs, err := s.resolveSupportOrgs(ctx, requestedOrgID)
@@ -524,9 +567,20 @@ func (s *LeadService) GetLead(ctx context.Context, p Principal, leadID pgtype.UU
 				if evErr != nil {
 					return LeadDetailDTO{}, fmt.Errorf("list support lead events: %w", evErr)
 				}
+				aliases, aliasErr := loadContactNameAliases(ctx, s.store, orgID)
+				if aliasErr != nil {
+					return LeadDetailDTO{}, aliasErr
+				}
+				dto := leadDetailRowToDTO(row, true)
+				aliases.redactLead(&dto, row.ContactID, row.ContactPhone)
+				timeline := toLeadEventDTOsMasked(events, contactFromDetailRow(row), true)
+				for i := range timeline {
+					timeline[i].Body = aliases.text(row.ContactID, row.ContactPhone, timeline[i].Body)
+					timeline[i].Metadata = aliases.metadata(row.ContactID, row.ContactPhone, timeline[i].Metadata)
+				}
 				return LeadDetailDTO{
-					LeadDTO:  leadDetailRowToDTO(row, true),
-					Timeline: toLeadEventDTOsMasked(events, contactFromDetailRow(row), true),
+					LeadDTO:  dto,
+					Timeline: timeline,
 				}, nil
 			}
 			if !errors.Is(err, pgx.ErrNoRows) {
@@ -840,8 +894,16 @@ func (s *LeadService) UpdateLead(ctx context.Context, p Principal, leadID pgtype
 		input.AmountKZT == nil &&
 		input.AssigneeID == nil &&
 		input.AssigneeLabel == nil &&
-		input.ExternalRef == nil {
+		input.ExternalRef == nil &&
+		input.RefusalReason == nil {
 		return LeadDetailDTO{}, fmt.Errorf("%w: at least one field must be provided", ErrBadRequest)
+	}
+	if input.RefusalReason != nil {
+		normalized := strings.ToLower(strings.TrimSpace(*input.RefusalReason))
+		if normalized != "" && !IsValidRefusalReason(normalized) {
+			return LeadDetailDTO{}, fmt.Errorf("%w: invalid refusal_reason", ErrBadRequest)
+		}
+		input.RefusalReason = &normalized
 	}
 
 	if input.Status != nil {
@@ -919,6 +981,10 @@ func (s *LeadService) UpdateLead(ctx context.Context, p Principal, leadID pgtype
 					}
 					return fmt.Errorf("lookup assignee user: %w", err)
 				}
+				// CRM-19: only active clinic staff can be responsible for a lead.
+				if !assigneeUser.IsActive || !Role(assigneeUser.Role).IsClinic() {
+					return fmt.Errorf("%w: assignee must be an active clinic employee", ErrBadRequest)
+				}
 				nextAssigneeID = assigneeUser.ID
 				nextAssigneeLabel = assigneeUser.FullName
 			}
@@ -945,6 +1011,33 @@ func (s *LeadService) UpdateLead(ctx context.Context, p Principal, leadID pgtype
 			return fmt.Errorf("update lead: %w", err)
 		}
 
+		// CRM-19: refusal reason lives only while the lead is «Отказ»; callback time only while «Перезвонить».
+		nextRefusal := current.RefusalReason
+		if nextStatus != LeadStatusRef {
+			if input.RefusalReason != nil && *input.RefusalReason != "" {
+				return fmt.Errorf("%w: refusal_reason is allowed only for status ref", ErrBadRequest)
+			}
+			nextRefusal = nil
+		} else if input.RefusalReason != nil {
+			if *input.RefusalReason == "" {
+				nextRefusal = nil
+			} else {
+				reason := *input.RefusalReason
+				nextRefusal = &reason
+			}
+		}
+		// UpdateLead SQL already clears callback_at / refusal_reason when the stage leaves «Перезвонить» / «Отказ».
+		refusalChanged := ptrString(nextRefusal) != ptrString(current.RefusalReason)
+		if nextStatus == LeadStatusRef && ptrString(nextRefusal) != ptrString(updated.RefusalReason) {
+			if updated, err = tx.UpdateLeadRefusalReason(ctx, sqlc.UpdateLeadRefusalReasonParams{
+				RefusalReason:  nextRefusal,
+				ID:             updated.ID,
+				OrganizationID: p.OrganizationID,
+			}); err != nil {
+				return fmt.Errorf("update refusal reason: %w", err)
+			}
+		}
+
 		statusChanged := nextStatus != current.Status
 		assigneeChanged := FormatUUID(nextAssigneeID) != FormatUUID(current.AssigneeID) || nextAssigneeLabel != current.AssigneeLabel
 		amountChanged := nextAmount != current.AmountKzt
@@ -964,13 +1057,16 @@ func (s *LeadService) UpdateLead(ctx context.Context, p Principal, leadID pgtype
 			if !statusChanged {
 				kind = "Назначение ответственного"
 			}
-			label := nextAssigneeLabel
-			if label == "" {
-				label = "не назначен"
-			}
-			parts = append(parts, fmt.Sprintf("Ответственный: %s", label))
+			parts = append(parts, fmt.Sprintf("Ответственный: %s → %s",
+				assigneeLabelOrNone(current.AssigneeLabel), assigneeLabelOrNone(nextAssigneeLabel)))
 			meta["assignee_id"] = FormatUUID(nextAssigneeID)
 			meta["assignee_label"] = nextAssigneeLabel
+			meta["from_assignee_id"] = FormatUUID(current.AssigneeID)
+			meta["from_assignee_label"] = current.AssigneeLabel
+		}
+		if refusalChanged && nextRefusal != nil {
+			parts = append(parts, fmt.Sprintf("Причина отказа: %s", RefusalReasonLabel(*nextRefusal)))
+			meta["refusal_reason"] = *nextRefusal
 		}
 		if amountChanged {
 			parts = append(parts, fmt.Sprintf("Сумма: %d → %d ₸", current.AmountKzt, nextAmount))
@@ -1424,6 +1520,8 @@ func leadRowToDTO(r sqlc.ListLeadsWithContactFilteredRow, masked bool) LeadDTO {
 		AssigneeID:     FormatUUID(r.AssigneeID),
 		AssigneeLabel:  r.AssigneeLabel,
 		ExternalRef:    copyStringPtr(r.ExternalRef),
+		CallbackAt:     timestamptzPtr(r.CallbackAt),
+		RefusalReason:  copyStringPtr(r.RefusalReason),
 		Contact:        ToContactDTO(contact, masked),
 		CreatedAt:      r.CreatedAt.Time.UTC(),
 		UpdatedAt:      r.UpdatedAt.Time.UTC(),
@@ -1448,6 +1546,8 @@ func leadDetailRowToDTO(r sqlc.GetLeadWithContactByIDRow, masked bool) LeadDTO {
 		ExternalRef:    r.ExternalRef,
 		CreatedAt:      r.CreatedAt,
 		UpdatedAt:      r.UpdatedAt,
+		CallbackAt:     r.CallbackAt,
+		RefusalReason:  r.RefusalReason,
 	}, contactFromDetailRow(r), masked)
 }
 
@@ -1486,17 +1586,19 @@ func leadAndContactToDTO(l sqlc.Lead, c sqlc.Contact, masked bool) LeadDTO {
 		AssigneeID:     FormatUUID(l.AssigneeID),
 		AssigneeLabel:  l.AssigneeLabel,
 		ExternalRef:    copyStringPtr(l.ExternalRef),
+		CallbackAt:     timestamptzPtr(l.CallbackAt),
+		RefusalReason:  copyStringPtr(l.RefusalReason),
 		Contact:        ToContactDTO(c, masked),
 		CreatedAt:      l.CreatedAt.Time.UTC(),
 		UpdatedAt:      l.UpdatedAt.Time.UTC(),
 	}
 }
 
-func toLeadEventDTOs(rows []sqlc.LeadEvent) []LeadEventDTO {
+func toLeadEventDTOs(rows []sqlc.ListLeadEventsByLeadRow) []LeadEventDTO {
 	return toLeadEventDTOsMasked(rows, sqlc.Contact{}, false)
 }
 
-func toLeadEventDTOsMasked(rows []sqlc.LeadEvent, c sqlc.Contact, masked bool) []LeadEventDTO {
+func toLeadEventDTOsMasked(rows []sqlc.ListLeadEventsByLeadRow, c sqlc.Contact, masked bool) []LeadEventDTO {
 	out := make([]LeadEventDTO, 0, len(rows))
 	for _, r := range rows {
 		meta := json.RawMessage(r.Metadata)
@@ -1513,6 +1615,7 @@ func toLeadEventDTOsMasked(rows []sqlc.LeadEvent, c sqlc.Contact, masked bool) [
 			LeadID:    FormatUUID(r.LeadID),
 			ActorType: r.ActorType,
 			ActorID:   FormatUUID(r.ActorID),
+			ActorName: r.ActorName,
 			Kind:      r.Kind,
 			Body:      body,
 			Metadata:  meta,

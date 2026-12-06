@@ -121,3 +121,11 @@ SET sender_type = EXCLUDED.sender_type,
     body = EXCLUDED.body,
     created_at = EXCLUDED.created_at
 RETURNING id, dialog_id, sender_type, sender_id, body, created_at;
+
+-- name: LinkDialogLead :execrows
+-- CRM-19: привязка созданной из диалога заявки (только если у диалога ещё нет заявки).
+UPDATE dialogs
+SET lead_id = sqlc.arg(lead_id)
+WHERE id = sqlc.arg(id)
+  AND organization_id = sqlc.arg(organization_id)
+  AND lead_id IS NULL;

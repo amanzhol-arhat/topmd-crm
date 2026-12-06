@@ -310,6 +310,38 @@ func (q *Queries) ListActiveUsersByOrg(ctx context.Context, organizationID strin
 	return items, nil
 }
 
+const listUserNamesByOrg = `-- name: ListUserNamesByOrg :many
+SELECT id, full_name
+FROM users
+WHERE organization_id = $1
+`
+
+type ListUserNamesByOrgRow struct {
+	ID       pgtype.UUID `json:"id"`
+	FullName string      `json:"full_name"`
+}
+
+// CRM-19: имена авторов событий таймлайна и сообщений (включая отключённых сотрудников).
+func (q *Queries) ListUserNamesByOrg(ctx context.Context, organizationID string) ([]ListUserNamesByOrgRow, error) {
+	rows, err := q.db.Query(ctx, listUserNamesByOrg, organizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListUserNamesByOrgRow{}
+	for rows.Next() {
+		var i ListUserNamesByOrgRow
+		if err := rows.Scan(&i.ID, &i.FullName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUsersByOrg = `-- name: ListUsersByOrg :many
 SELECT id, organization_id, email, password_hash, full_name, role, is_active, created_at, token_version, must_change_password, password_updated_at
 FROM users

@@ -575,6 +575,18 @@ func TestDialogsHTTPTakeoverMessageReleaseEndToEnd(t *testing.T) {
 	if len(msgsRes.Messages) != 3 {
 		t.Fatalf("expected 3 messages after operator reply, got %d", len(msgsRes.Messages))
 	}
+	// CRM-19: operator messages carry the author's name instead of a generic «Оператор».
+	if sendRes.Message.SenderName != "Оператор 1 (Айгерим)" {
+		t.Fatalf("sent message sender_name = %q", sendRes.Message.SenderName)
+	}
+	for _, m := range msgsRes.Messages {
+		if m.SenderType == service.MessageSenderOperator && m.SenderName != "Оператор 1 (Айгерим)" {
+			t.Fatalf("history operator message sender_name = %q", m.SenderName)
+		}
+		if m.SenderType != service.MessageSenderOperator && m.SenderName != "" {
+			t.Fatalf("non-operator message must not carry sender_name: %+v", m)
+		}
+	}
 
 	// 5. Release (close): state -> closed, subsequent send -> 409 Conflict.
 	req = httptest.NewRequest(http.MethodPost, "/api/dialogs/"+aruDialogID+"/release", bytes.NewBufferString(`{"action":"close"}`))
