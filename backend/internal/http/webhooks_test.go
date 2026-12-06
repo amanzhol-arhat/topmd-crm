@@ -26,6 +26,7 @@ import (
 type httpWebhookFakeStore struct {
 	mu       sync.Mutex
 	orgs     map[string]sqlc.Organization
+	users    map[string]sqlc.User
 	contacts map[string]sqlc.Contact
 	leads    map[string]sqlc.Lead
 	events   map[string][]sqlc.LeadEvent
@@ -38,6 +39,7 @@ type httpWebhookFakeStore struct {
 func newHTTPWebhookFakeStore() *httpWebhookFakeStore {
 	s := &httpWebhookFakeStore{
 		orgs:     make(map[string]sqlc.Organization),
+		users:    make(map[string]sqlc.User),
 		contacts: make(map[string]sqlc.Contact),
 		leads:    make(map[string]sqlc.Lead),
 		events:   make(map[string][]sqlc.LeadEvent),
@@ -46,6 +48,22 @@ func newHTTPWebhookFakeStore() *httpWebhookFakeStore {
 		tasks:    make(map[string]sqlc.Task),
 		nextSeq:  10,
 	}
+	addUser := func(id, orgID, email, name string, role service.Role) {
+		uid, _ := service.ParseUUID(id)
+		s.users[id] = sqlc.User{
+			ID:             uid,
+			OrganizationID: orgID,
+			Email:          email,
+			FullName:       name,
+			Role:           string(role),
+			IsActive:       true,
+			TokenVersion:   1,
+		}
+	}
+	addUser("00000000-0000-4000-8000-000000000101", "rakhat", "operator@rakhat.kz", "Оператор 1", service.RoleClinicOperator)
+	addUser("00000000-0000-4000-8000-000000000103", "ndda", "operator@ndda.kz", "Оператор NDDA", service.RoleClinicOperator)
+	addUser("00000000-0000-4000-8000-000000000104", "topmd_internal", "team@topmd.kz", "Команда TopMD", service.RoleTopMDTeam)
+	addUser("00000000-0000-4000-8000-000000000105", "topmd_internal", "support@topmd.kz", "Поддержка TopMD", service.RoleTopMDSupport)
 	s.orgs["rakhat"] = sqlc.Organization{
 		ID:       "rakhat",
 		Name:     "Клиника «Рахат»",
@@ -76,6 +94,27 @@ func (f *httpWebhookFakeStore) nextUUID() pgtype.UUID {
 
 func (f *httpWebhookFakeStore) RunInTx(_ context.Context, fn func(txStore service.WebhookStore) error) error {
 	return fn(f)
+}
+
+func (f *httpWebhookFakeStore) GetUserByEmail(_ context.Context, email string) (sqlc.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, u := range f.users {
+		if u.Email == email {
+			return u, nil
+		}
+	}
+	return sqlc.User{}, pgx.ErrNoRows
+}
+
+func (f *httpWebhookFakeStore) GetUserByID(_ context.Context, arg sqlc.GetUserByIDParams) (sqlc.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.users[service.FormatUUID(arg.ID)]
+	if !ok || u.OrganizationID != arg.OrganizationID {
+		return sqlc.User{}, pgx.ErrNoRows
+	}
+	return u, nil
 }
 
 func (f *httpWebhookFakeStore) GetOrganizationByID(_ context.Context, id string) (sqlc.Organization, error) {
@@ -454,7 +493,7 @@ func newTestWebhookRouter(source, secret string) (http.Handler, *service.AuthSer
 	dedup := adapters.NewMemoryDedupStore()
 	realtimeSvc := service.NewRealtimeService(broker, store, slog.Default())
 	webhookSvc := service.NewWebhookService(store, store, dedup, realtimeSvc, source, slog.Default())
-	authSvc := service.NewAuthService(nil, "test-jwt-secret-crm7", service.DefaultTokenTTL)
+	authSvc := service.NewAuthService(store, "test-jwt-secret-crm7", service.DefaultTokenTTL)
 
 	router := NewRouter(RouterOptions{
 		Auth:          authSvc,

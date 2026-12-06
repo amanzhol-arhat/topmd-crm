@@ -8,16 +8,33 @@ CREATE TABLE organizations (
 
 -- 2. Пользователи и роли
 CREATE TABLE users (
-    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    organization_id TEXT NOT NULL REFERENCES organizations(id),
-    email           TEXT NOT NULL UNIQUE,
-    password_hash   TEXT NOT NULL,
-    full_name       TEXT NOT NULL,
-    role            TEXT NOT NULL CHECK (role IN ('clinic_operator', 'clinic_admin', 'topmd_team', 'topmd_support')),
-    is_active       BOOLEAN NOT NULL DEFAULT true,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+    id                   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id      TEXT NOT NULL REFERENCES organizations(id),
+    email                TEXT NOT NULL UNIQUE,
+    password_hash        TEXT NOT NULL,
+    full_name            TEXT NOT NULL,
+    role                 TEXT NOT NULL CHECK (role IN ('clinic_operator', 'clinic_admin', 'topmd_team', 'topmd_support')),
+    is_active            BOOLEAN NOT NULL DEFAULT true,
+    token_version        INTEGER NOT NULL DEFAULT 1,
+    must_change_password BOOLEAN NOT NULL DEFAULT false,
+    password_updated_at  TIMESTAMPTZ,
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_users_org ON users (organization_id);
+
+-- 2.1. Одноразовые токены приглашения и сброса пароля (CRM-18)
+CREATE TABLE user_action_tokens (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id TEXT NOT NULL REFERENCES organizations(id),
+    user_id         UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    purpose         TEXT NOT NULL CHECK (purpose IN ('invite', 'reset_password')),
+    token_hash      TEXT NOT NULL UNIQUE,
+    expires_at      TIMESTAMPTZ NOT NULL,
+    used_at         TIMESTAMPTZ,
+    created_by      UUID REFERENCES users(id),
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_user_action_tokens_org_user ON user_action_tokens (organization_id, user_id, created_at DESC);
 
 -- 3. Проекты внедрения (вкладка «Проекты»)
 CREATE TABLE projects (

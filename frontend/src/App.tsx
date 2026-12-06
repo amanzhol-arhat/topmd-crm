@@ -1,11 +1,14 @@
 import { Bell, Loader2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChangePasswordModal } from "@/components/auth/ChangePasswordModal";
 import { LoginPage } from "@/components/auth/LoginPage";
+import { SetPasswordPage } from "@/components/auth/SetPasswordPage";
 import { DialogsPage } from "@/components/dialogs/DialogsPage";
 import { AppShell } from "@/components/layout/AppShell";
 import { AnalyticsPage } from "@/components/analytics/AnalyticsPage";
 import { LeadsPage } from "@/components/leads/LeadsPage";
 import { ProjectsPage } from "@/components/projects/ProjectsPage";
+import { StaffPage } from "@/components/staff/StaffPage";
 import { TasksPage } from "@/components/tasks/TasksPage";
 import { PlaceholderSection } from "@/components/sections/PlaceholderSection";
 import {
@@ -15,6 +18,7 @@ import {
   listLeads,
   listTasks,
   logout,
+  setUnauthorizedHandler,
 } from "@/lib/api";
 import { useNotificationReadState } from "@/lib/notificationReadState";
 import { subscribeRealtimeEvents } from "@/lib/realtime";
@@ -49,10 +53,12 @@ const EMPTY_BADGES: NavBadges = {
 };
 
 export function App() {
-  const { isLogin, section, navigate } = useAppRouter();
+  const { search, isLogin, isSetPassword, section, navigate } = useAppRouter();
   const [health, setHealth] = useState<HealthReport | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [loginNotice, setLoginNotice] = useState<string | null>(null);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [badges, setBadges] = useState<NavBadges>(EMPTY_BADGES);
   const [badgesLoaded, setBadgesLoaded] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -118,7 +124,7 @@ export function App() {
       } else {
         setUser(null);
         const { pathname, search } = window.location;
-        if (pathname !== "/login") {
+        if (pathname !== "/login" && pathname !== "/set-password") {
           // Keep the deep link (/leads/L-1041?view=list) to return to it after login.
           const next = pathname === "/" ? null : `${pathname}${search}`;
           navigate(buildPath(["login"], { next }), { replace: true });
@@ -263,7 +269,20 @@ export function App() {
     return subscribeRealtimeEvents({ onEvent: handleRealtimeEvent });
   }, [user, loadBadges, pushToast]);
 
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setUser(null);
+      setBadges(EMPTY_BADGES);
+      setBadgesLoaded(false);
+      setChangePasswordOpen(false);
+      setLoginNotice("Сессия завершена. Войдите заново.");
+      navigate("/login", { replace: true });
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [navigate]);
+
   const handleLoginSuccess = (loggedInUser: UserProfile) => {
+    setLoginNotice(null);
     setUser(loggedInUser);
     setSearchQuery("");
     navigate(postLoginPath(loggedInUser), { replace: true });
@@ -355,6 +374,17 @@ export function App() {
     [],
   );
 
+  if (isSetPassword) {
+    const token = new URLSearchParams(search).get("token") ?? "";
+    return (
+      <SetPasswordPage
+        token={token}
+        onSuccess={handleLoginSuccess}
+        onGoToLogin={() => navigate("/login", { replace: true })}
+      />
+    );
+  }
+
   if (authLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-page text-sm text-muted">
@@ -366,7 +396,11 @@ export function App() {
 
   if (!user || isLogin) {
     return (
-      <LoginPage isDemoSource={isDemoSource} onSuccess={handleLoginSuccess} />
+      <LoginPage
+        isDemoSource={isDemoSource}
+        notice={loginNotice}
+        onSuccess={handleLoginSuccess}
+      />
     );
   }
 
@@ -383,6 +417,7 @@ export function App() {
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}
       isDemoSource={isDemoSource}
+      onOpenChangePassword={() => setChangePasswordOpen(true)}
       onLogout={() => void handleLogout()}
     >
       {section === "leads" ? (
@@ -419,6 +454,8 @@ export function App() {
         />
       ) : section === "analytics" ? (
         <AnalyticsPage user={user} realtimeTick={realtimeTick} />
+      ) : section === "staff" ? (
+        <StaffPage user={user} />
       ) : (
         <PlaceholderSection
           section={section}
@@ -426,6 +463,14 @@ export function App() {
           onBackToLeads={() => handleSelectSection("leads")}
         />
       )}
+
+      <ChangePasswordModal
+        open={changePasswordOpen}
+        onClose={() => setChangePasswordOpen(false)}
+        onSuccess={(updatedUser) => {
+          setUser(updatedUser);
+        }}
+      />
 
       {liveToasts.length > 0 && (
         <div

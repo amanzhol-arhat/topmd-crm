@@ -1,10 +1,15 @@
 package service
 
 import (
+	"context"
 	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/TopMDHealth/topmd-crm/backend/internal/db/sqlc"
 )
 
 func TestJWTManagerSignAndVerify(t *testing.T) {
@@ -149,5 +154,75 @@ func TestParseOrganizationSettingsFailClosed(t *testing.T) {
 				t.Errorf("SupportAccess = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+type stubAuthStore struct {
+	user sqlc.User
+	err  error
+}
+
+func (s *stubAuthStore) GetUserByEmail(context.Context, string) (sqlc.User, error) {
+	return s.user, s.err
+}
+
+func (s *stubAuthStore) GetUserByID(context.Context, sqlc.GetUserByIDParams) (sqlc.User, error) {
+	if s.err != nil {
+		return sqlc.User{}, s.err
+	}
+	return s.user, nil
+}
+
+func (s *stubAuthStore) GetOrganizationByID(context.Context, string) (sqlc.Organization, error) {
+	return sqlc.Organization{ID: s.user.OrganizationID, Name: "Test Org"}, nil
+}
+
+func TestAuthenticateTokenChecksLiveUserState(t *testing.T) {
+	uid, _ := ParseUUID("00000000-0000-4000-8000-000000000101")
+	store := &stubAuthStore{
+		user: sqlc.User{
+			ID:             uid,
+			OrganizationID: "rakhat",
+			Email:          "operator@rakhat.kz",
+			Role:           string(RoleClinicOperator),
+			IsActive:       true,
+			TokenVersion:   2,
+		},
+	}
+	svc := NewAuthService(store, "super-secret-key-for-tests-32-bytes!", time.Hour)
+	tok, _, err := svc.SignToken(Principal{
+		UserID:         uid,
+		OrganizationID: "rakhat",
+		Role:           RoleClinicOperator,
+		TokenVersion:   2,
+	})
+	if err != nil {
+		t.Fatalf("SignToken: %v", err)
+	}
+
+	if _, err := svc.AuthenticateToken(context.Background(), tok); err != nil {
+		t.Fatalf("active matching token should pass, got %v", err)
+	}
+
+	store.user.IsActive = false
+	if _, err := svc.AuthenticateToken(context.Background(), tok); err == nil {
+		t.Fatal("expected inactive user token to be rejected")
+	}
+
+	store.user.IsActive = true
+	store.user.TokenVersion = 3
+	if _, err := svc.AuthenticateToken(context.Background(), tok); err == nil {
+		t.Fatal("expected stale token_version to be rejected")
+	}
+
+	store.user.TokenVersion = 2
+	store.user.Role = string(RoleClinicAdmin)
+	if _, err := svc.AuthenticateToken(context.Background(), tok); err == nil {
+		t.Fatal("expected mismatched role to be rejected")
+	}
+
+	store.err = pgx.ErrNoRows
+	if _, err := svc.AuthenticateToken(context.Background(), tok); err == nil {
+		t.Fatal("expected missing user to be rejected")
 	}
 }

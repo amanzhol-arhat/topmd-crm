@@ -2,6 +2,24 @@
 
 > После завершения каждого тикета дописывайте короткую запись сверху: дата, тикет, что сделано и какие файлы затронуты (см. `AGENTS.md`).
 
+## 2026-12-06 — CRM-18 (TOP-22): Администрирование клиники — сотрудники, пароли (A+B) и мгновенная инвалидация сессий
+- **БД и `sqlc` (`backend/migrations/20261206120000_user_management_and_tokens.sql`, `backend/internal/db/queries/users.sql` → `sqlc/`, `docs/DB_SCHEMA.sql`):**
+  - В таблицу `users` добавлены колонки `token_version` (`DEFAULT 1`), `must_change_password` (`DEFAULT false`), `password_updated_at`.
+  - Добавлена таблица `user_action_tokens` с `organization_id` и уникальным `token_hash` (SHA-256) для одноразовых ссылок приглашения и сброса пароля (`purpose IN ('invite', 'reset_password')`).
+  - Добавлены sqlc-запросы `ListActiveUsersByOrg`, `CountActiveAdminsByOrg`, `UpdateUserByAdmin`, `UpdateUserPassword`, `CreateUserActionToken`, `InvalidateUserActionTokens`, `GetUserActionTokenByHash`, `ConsumeUserActionToken` (`make sqlc && make sensors` — 0 ошибок).
+- **Мгновенная инвалидация JWT и API сотрудников/паролей (`backend/internal/service/{auth,users}.go`, `backend/internal/http/{middleware,auth,users,router}.go`, `backend/cmd/server/main.go`):**
+  - `AuthMiddleware` переведён на `AuthService.AuthenticateToken` (fail-closed): на каждом запросе (включая SSE `/api/events/stream`) сверяет с БД `is_active`, совпадение `role` и `token_version` (`tv` в JWT). Отключение уволенного сотрудника, смена роли или смена/сброс пароля мгновенно завершают все старые сессии (`401`).
+  - Реализованы эндпоинты: `GET/POST /api/users`, `PATCH /api/users/{id}`, `POST /api/users/{id}/reset-password`, `POST /api/auth/password`, публичные `GET /api/auth/action-token` и `POST /api/auth/setup-password`.
+  - Поддержаны оба режима выдачи/сброса доступа (**Вариант A** — временный пароль с `must_change_password = true` и **Вариант B** — одноразовая ссылка `/set-password?token=...` на 24 ч, готовая к будущему SMTP/OTP), строгая изоляция клиник (`404` для чужих), защиты `cannot_deactivate_self`/`cannot_demote_self`/`last_active_admin`, запись всех действий в `audit_logs` в `pgx.Tx` и отсутствие утечек паролей/хешей/токенов в ответах и логах.
+- **Frontend UI (`frontend/src/components/staff/{StaffPage,StaffFormModal,ResetPasswordModal}.tsx`, `frontend/src/components/auth/{ChangePasswordModal,SetPasswordPage,LoginPage}.tsx`, `AppShell.tsx`, `App.tsx`, `lib/{api,router}.ts`, `types/crm.ts`):**
+  - Добавлен раздел **«Сотрудники»** (`/staff`, виден в сайдбаре только `clinic_admin`): список сотрудников клиники, фильтры/поиск, добавление и сброс пароля в режимах «Временный пароль» и «Одноразовая ссылка» с копированием, смена роли и отключение с подтверждением.
+  - В шапке добавлено выпадающее меню профиля с кнопкой **«Сменить пароль»** для всех ролей, баннер напоминания при входе по временному паролю, публичный экран `/set-password?token=...` и автоматический редирект на `/login` при `401` (отзыве сессии). Все компоненты используют только семантические дизайн-токены (`0` вбитых hex-цветов).
+- **Тесты и документация:**
+  - `backend/internal/http/users_test.go` (новый), `backend/internal/service/auth_test.go`, `backend/internal/http/webhooks_test.go` — тесты мгновенной инвалидации JWT при отключении/смене/сбросе пароля, Варианта A и Варианта B, RBAC/изоляции клиник, защит от самоблокировки и отсутствия секретов в логах.
+  - `frontend/src/components/staff/StaffPage.test.tsx` (новый) — Vitest-тесты RBAC, создания (A+B), сброса, отключения, смены своего пароля и активации по ссылке.
+  - Обновлены `docs/DB_SCHEMA.sql`, `docs/CONTRACTS.md`, `docs/PROGRESS.md`.
+  - `make check` + `cd frontend && npm run build` — `0` ошибок.
+
 ## 2026-12-06 — CRM-25 (TOP-29): Ссылки на заявки и состояние экрана в адресе страницы
 - **Frontend роутер (`frontend/src/lib/router.ts`):** общий стор адреса на `useSyncExternalStore` + `history.pushState` (без новых библиотек); `parseRoute` возвращает вложенные `params` (`/leads/L-1041` → `["L-1041"]`) для будущих `/contacts/:id`, `/tasks/:id`; `buildPath`, `isSafeInternalPath`; «назад»/«вперёд» через `popstate`.
 - **Заявки (`LeadsPage.tsx`, `LeadDrawer.tsx`):** `/leads/:code` открывает карточку, закрытие возвращает на `/leads` с сохранением query; вид (`view=list`), канал (`channel=wa`) и клиника поддержки (`org=`) хранятся в адресе и переживают перезагрузку. Для чужой/несуществующей заявки карточка показывает «Заявка не найдена» с кнопкой «К списку заявок».

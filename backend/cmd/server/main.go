@@ -116,6 +116,7 @@ func main() {
 	healthSvc := service.NewHealthService(pgChecker, vkChecker, source)
 	var (
 		authSvc      *service.AuthService
+		userSvc      *service.UserService
 		contactSvc   *service.ContactService
 		taskSvc      *service.TaskService
 		projectSvc   *service.ProjectService
@@ -129,6 +130,7 @@ func main() {
 	if queries != nil {
 		realtimeSvc = service.NewRealtimeService(realtimeBroker, queries, logger)
 		authSvc = service.NewAuthService(queries, jwtSecret, service.DefaultTokenTTL)
+		userSvc = service.NewUserService(queries, service.NewPgxUserTxRunner(pool, queries), authSvc, logger)
 		contactSvc = service.NewContactService(queries, logger)
 		taskSvc = service.NewTaskService(queries)
 		projectSvc = service.NewProjectService(queries)
@@ -144,6 +146,7 @@ func main() {
 	router := httpapi.NewRouter(httpapi.RouterOptions{
 		Health:        healthSvc,
 		Auth:          authSvc,
+		Users:         userSvc,
 		Contacts:      contactSvc,
 		Tasks:         taskSvc,
 		Projects:      projectSvc,

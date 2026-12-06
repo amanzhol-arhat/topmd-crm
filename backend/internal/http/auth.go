@@ -39,23 +39,26 @@ func (h *authHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	maxAge := int(time.Until(res.ExpiresAt).Seconds())
+	setSessionCookie(w, r, res.Token, res.ExpiresAt, h.cookieSecure)
+	writeJSON(w, http.StatusOK, authUserResponse{User: res.User})
+}
+
+func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, expiresAt time.Time, forceSecure bool) {
+	maxAge := int(time.Until(expiresAt).Seconds())
 	if maxAge < 0 {
 		maxAge = 0
 	}
 
 	http.SetCookie(w, &http.Cookie{
 		Name:     SessionCookieName,
-		Value:    res.Token,
+		Value:    token,
 		Path:     "/",
-		Expires:  res.ExpiresAt,
+		Expires:  expiresAt,
 		MaxAge:   maxAge,
 		HttpOnly: true,
-		Secure:   isSecureRequest(r, h.cookieSecure),
+		Secure:   isSecureRequest(r, forceSecure),
 		SameSite: http.SameSiteLaxMode,
 	})
-
-	writeJSON(w, http.StatusOK, authUserResponse{User: res.User})
 }
 
 func (h *authHandler) Logout(w http.ResponseWriter, r *http.Request) {

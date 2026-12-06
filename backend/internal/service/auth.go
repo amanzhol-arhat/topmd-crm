@@ -62,6 +62,7 @@ type Principal struct {
 	UserID         pgtype.UUID
 	OrganizationID string
 	Role           Role
+	TokenVersion   int32
 }
 
 type principalCtxKey struct{}
@@ -103,13 +104,14 @@ type AuthStore interface {
 
 // UserProfile is the safe public representation of an authenticated user (never includes password_hash).
 type UserProfile struct {
-	ID               string `json:"id"`
-	OrganizationID   string `json:"organization_id"`
-	OrganizationName string `json:"organization_name"`
-	Email            string `json:"email"`
-	FullName         string `json:"full_name"`
-	Role             Role   `json:"role"`
-	PIIMasked        bool   `json:"pii_masked"`
+	ID                 string `json:"id"`
+	OrganizationID     string `json:"organization_id"`
+	OrganizationName   string `json:"organization_name"`
+	Email              string `json:"email"`
+	FullName           string `json:"full_name"`
+	Role               Role   `json:"role"`
+	PIIMasked          bool   `json:"pii_masked"`
+	MustChangePassword bool   `json:"must_change_password"`
 }
 
 // LoginResult is returned on successful authentication.
@@ -152,8 +154,16 @@ type jwtClaims struct {
 	Sub   string `json:"sub"`
 	OrgID string `json:"org_id"`
 	Role  Role   `json:"role"`
+	TV    int32  `json:"tv,omitempty"`
 	Iat   int64  `json:"iat"`
 	Exp   int64  `json:"exp"`
+}
+
+func effectiveTokenVersion(v int32) int32 {
+	if v <= 0 {
+		return 1
+	}
+	return v
 }
 
 // Login authenticates a user by email and password and issues a signed JWT.
@@ -183,6 +193,18 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (LoginR
 		return LoginResult{}, ErrUnauthorized
 	}
 
+	return s.IssueSessionForUser(ctx, user)
+}
+
+// IssueSessionForUser signs a fresh session JWT and builds the public UserProfile for an active user.
+func (s *AuthService) IssueSessionForUser(ctx context.Context, user sqlc.User) (LoginResult, error) {
+	if s.store == nil || len(s.secret) == 0 {
+		return LoginResult{}, ErrUnauthorized
+	}
+	if !user.IsActive {
+		return LoginResult{}, ErrUnauthorized
+	}
+
 	role := Role(user.Role)
 	if !role.IsValid() {
 		return LoginResult{}, ErrUnauthorized
@@ -197,6 +219,7 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (LoginR
 		UserID:         user.ID,
 		OrganizationID: user.OrganizationID,
 		Role:           role,
+		TokenVersion:   effectiveTokenVersion(user.TokenVersion),
 	}
 	token, expiresAt, err := s.SignToken(principal)
 	if err != nil {
@@ -207,15 +230,55 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (LoginR
 		Token:     token,
 		ExpiresAt: expiresAt,
 		User: UserProfile{
-			ID:               FormatUUID(user.ID),
-			OrganizationID:   user.OrganizationID,
-			OrganizationName: org.Name,
-			Email:            user.Email,
-			FullName:         user.FullName,
-			Role:             role,
-			PIIMasked:        role.RequiresPIIMasking(),
+			ID:                 FormatUUID(user.ID),
+			OrganizationID:     user.OrganizationID,
+			OrganizationName:   org.Name,
+			Email:              user.Email,
+			FullName:           user.FullName,
+			Role:               role,
+			PIIMasked:          role.RequiresPIIMasking(),
+			MustChangePassword: user.MustChangePassword,
 		},
 	}, nil
+}
+
+// AuthenticateToken verifies the JWT cryptographically and validates live user state
+// (active flag, role match, and token_version) against the persistence store.
+func (s *AuthService) AuthenticateToken(ctx context.Context, token string) (Principal, error) {
+	p, err := s.VerifyToken(token)
+	if err != nil {
+		return Principal{}, ErrUnauthorized
+	}
+	if s.store == nil {
+		return Principal{}, ErrUnauthorized
+	}
+
+	user, err := s.store.GetUserByID(ctx, sqlc.GetUserByIDParams{
+		ID:             p.UserID,
+		OrganizationID: p.OrganizationID,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Principal{}, ErrUnauthorized
+		}
+		return Principal{}, fmt.Errorf("lookup user for token: %w", err)
+	}
+
+	if !user.IsActive {
+		return Principal{}, ErrUnauthorized
+	}
+
+	role := Role(user.Role)
+	if !role.IsValid() || role != p.Role {
+		return Principal{}, ErrUnauthorized
+	}
+
+	if effectiveTokenVersion(user.TokenVersion) != effectiveTokenVersion(p.TokenVersion) {
+		return Principal{}, ErrUnauthorized
+	}
+
+	p.TokenVersion = effectiveTokenVersion(user.TokenVersion)
+	return p, nil
 }
 
 // Me returns the active profile for an authenticated Principal.
@@ -243,6 +306,9 @@ func (s *AuthService) Me(ctx context.Context, p Principal) (UserProfile, error) 
 	if !role.IsValid() || role != p.Role {
 		return UserProfile{}, ErrUnauthorized
 	}
+	if effectiveTokenVersion(user.TokenVersion) != effectiveTokenVersion(p.TokenVersion) {
+		return UserProfile{}, ErrUnauthorized
+	}
 
 	org, err := s.store.GetOrganizationByID(ctx, user.OrganizationID)
 	if err != nil {
@@ -250,13 +316,14 @@ func (s *AuthService) Me(ctx context.Context, p Principal) (UserProfile, error) 
 	}
 
 	return UserProfile{
-		ID:               FormatUUID(user.ID),
-		OrganizationID:   user.OrganizationID,
-		OrganizationName: org.Name,
-		Email:            user.Email,
-		FullName:         user.FullName,
-		Role:             role,
-		PIIMasked:        role.RequiresPIIMasking(),
+		ID:                 FormatUUID(user.ID),
+		OrganizationID:     user.OrganizationID,
+		OrganizationName:   org.Name,
+		Email:              user.Email,
+		FullName:           user.FullName,
+		Role:               role,
+		PIIMasked:          role.RequiresPIIMasking(),
+		MustChangePassword: user.MustChangePassword,
 	}, nil
 }
 
@@ -280,6 +347,7 @@ func (s *AuthService) SignToken(p Principal) (string, time.Time, error) {
 		Sub:   FormatUUID(p.UserID),
 		OrgID: p.OrganizationID,
 		Role:  p.Role,
+		TV:    effectiveTokenVersion(p.TokenVersion),
 		Iat:   now.Unix(),
 		Exp:   exp.Unix(),
 	})
@@ -351,6 +419,7 @@ func (s *AuthService) VerifyToken(token string) (Principal, error) {
 		UserID:         userID,
 		OrganizationID: claims.OrgID,
 		Role:           claims.Role,
+		TokenVersion:   effectiveTokenVersion(claims.TV),
 	}, nil
 }
 

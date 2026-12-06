@@ -21,6 +21,7 @@ const SECTION_SET = new Set<string>([
   "projects",
   "tasks",
   "analytics",
+  "staff",
   "automation",
   "documents",
   "kb",
@@ -81,7 +82,8 @@ export function isSafeInternalPath(path: string | null | undefined): path is str
     path.startsWith("/") &&
     !path.startsWith("//") &&
     !path.startsWith("/\\") &&
-    !path.startsWith("/login")
+    !path.startsWith("/login") &&
+    !path.startsWith("/set-password")
   );
 }
 
@@ -126,6 +128,10 @@ export function useAppRouter() {
   }, [location]);
 
   const parsed = useMemo(() => parseRoute(pathname), [pathname]);
+  const isSetPassword = useMemo(
+    () => (pathname.replace(/\/+$/, "") || "/") === "/set-password",
+    [pathname],
+  );
   const query = useMemo(() => new URLSearchParams(search), [search]);
 
   return {
@@ -133,6 +139,7 @@ export function useAppRouter() {
     search,
     query,
     isLogin: parsed.isLogin,
+    isSetPassword,
     section: parsed.section,
     params: parsed.params,
     navigate,

@@ -5,14 +5,17 @@ import {
   BookOpen,
   CheckCheck,
   CheckSquare,
+  ChevronDown,
   FileText,
   FolderKanban,
   Inbox,
+  KeyRound,
   LogOut,
   MessageSquare,
   Search,
   Shield,
   Sparkles,
+  UserCog,
   Users,
   X,
 } from "lucide-react";
@@ -35,6 +38,7 @@ export interface NavItemConfig {
   label: string;
   phase: "v1" | "v2";
   icon: typeof Inbox;
+  adminOnly?: boolean;
 }
 
 export const NAV_ITEMS: readonly NavItemConfig[] = [
@@ -44,6 +48,13 @@ export const NAV_ITEMS: readonly NavItemConfig[] = [
   { id: "projects", label: "Проекты", phase: "v1", icon: FolderKanban },
   { id: "tasks", label: "Задачи", phase: "v1", icon: CheckSquare },
   { id: "analytics", label: "Аналитика", phase: "v1", icon: BarChart3 },
+  {
+    id: "staff",
+    label: "Сотрудники",
+    phase: "v1",
+    icon: UserCog,
+    adminOnly: true,
+  },
   { id: "automation", label: "Автоматизация", phase: "v2", icon: Sparkles },
   { id: "documents", label: "Документы", phase: "v2", icon: FileText },
   { id: "kb", label: "База знаний", phase: "v2", icon: BookOpen },
@@ -61,6 +72,7 @@ interface AppShellProps {
   searchQuery: string;
   onSearchChange: (value: string) => void;
   isDemoSource: boolean;
+  onOpenChangePassword?: () => void;
   onLogout: () => void;
   children: ReactNode;
 }
@@ -77,24 +89,37 @@ export function AppShell({
   searchQuery,
   onSearchChange,
   isDemoSource,
+  onOpenChangePassword,
   onLogout,
   children,
 }: AppShellProps) {
   const [notifOpen, setNotifOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
+  const profileRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!notifOpen) return;
+    if (!notifOpen && !profileOpen) return;
     const handleOutside = (e: MouseEvent) => {
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
         setNotifOpen(false);
       }
+      if (
+        profileRef.current &&
+        !profileRef.current.contains(e.target as Node)
+      ) {
+        setProfileOpen(false);
+      }
     };
     document.addEventListener("mousedown", handleOutside);
     return () => document.removeEventListener("mousedown", handleOutside);
-  }, [notifOpen]);
+  }, [notifOpen, profileOpen]);
 
-  const v1Items = NAV_ITEMS.filter((item) => item.phase === "v1");
+  const v1Items = NAV_ITEMS.filter(
+    (item) =>
+      item.phase === "v1" &&
+      (!item.adminOnly || user.role === "clinic_admin"),
+  );
   const v2Items = NAV_ITEMS.filter((item) => item.phase === "v2");
 
   const isSupport = user.role === "topmd_support";
@@ -441,26 +466,84 @@ export function AppShell({
 
             <div className="h-6 w-px bg-divider" />
 
-            {/* User Profile + Logout */}
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-sidebar text-xs font-semibold text-white">
-                {getInitials(user.full_name)}
+            {/* User Profile Menu + Logout */}
+            <div className="flex items-center gap-2">
+              <div className="relative" ref={profileRef}>
+                <button
+                  type="button"
+                  data-testid="profile-menu-trigger"
+                  aria-label="Меню профиля"
+                  aria-expanded={profileOpen}
+                  onClick={() => setProfileOpen((prev) => !prev)}
+                  className="flex items-center gap-2 rounded-full py-1 pr-2.5 pl-1 transition-colors hover:bg-surface-subtle cursor-pointer"
+                >
+                  <div className="flex h-8 w-8 items-center justify-center rounded-full bg-sidebar text-xs font-semibold text-white">
+                    {getInitials(user.full_name)}
+                  </div>
+                  <div className="hidden text-left leading-tight sm:block">
+                    <div className="max-w-[160px] truncate text-xs font-semibold text-ink">
+                      {user.full_name}
+                    </div>
+                    <div className="text-[11px] text-muted">
+                      {formatRoleLabel(user.role)}
+                    </div>
+                  </div>
+                  <ChevronDown className="h-3.5 w-3.5 text-muted" />
+                </button>
+
+                {profileOpen && (
+                  <div
+                    data-testid="profile-menu-popover"
+                    className="absolute right-0 z-40 mt-2 w-64 rounded-2xl border border-primary/20 bg-surface p-2 shadow-lg"
+                  >
+                    <div className="border-b border-divider px-2.5 py-2">
+                      <div className="truncate text-xs font-semibold text-ink">
+                        {user.full_name}
+                      </div>
+                      <div className="truncate font-mono text-[11px] text-muted">
+                        {user.email}
+                      </div>
+                      <div className="mt-1 text-[11px] text-muted">
+                        {user.organization_name} · {formatRoleLabel(user.role)}
+                      </div>
+                    </div>
+                    <div className="mt-1.5 space-y-1">
+                      <button
+                        type="button"
+                        data-testid="profile-change-password-btn"
+                        onClick={() => {
+                          setProfileOpen(false);
+                          onOpenChangePassword?.();
+                        }}
+                        className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-ink transition-colors hover:bg-surface-subtle cursor-pointer"
+                      >
+                        <KeyRound className="h-3.5 w-3.5 text-primary" />
+                        Сменить пароль
+                      </button>
+                      {user.role === "clinic_admin" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileOpen(false);
+                            handleSelectNavSection("staff");
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-ink transition-colors hover:bg-surface-subtle cursor-pointer"
+                        >
+                          <UserCog className="h-3.5 w-3.5 text-primary" />
+                          Сотрудники клиники
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
-              <div className="hidden text-left leading-tight sm:block">
-                <div className="max-w-[160px] truncate text-xs font-semibold text-ink">
-                  {user.full_name}
-                </div>
-                <div className="text-[11px] text-muted">
-                  {formatRoleLabel(user.role)}
-                </div>
-              </div>
+
               <Button
                 variant="outline"
                 size="sm"
                 onClick={onLogout}
                 title="Выйти из аккаунта"
                 aria-label="Выйти"
-                className="ml-1"
               >
                 <LogOut className="h-3.5 w-3.5" />
                 <span className="hidden md:inline">Выйти</span>
@@ -468,6 +551,27 @@ export function AppShell({
             </div>
           </div>
         </header>
+
+        {user.must_change_password && (
+          <div
+            data-testid="temp-password-banner"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-warning-border bg-warning-bg px-5 py-2 text-xs text-warning-strong"
+          >
+            <span className="flex items-center gap-2">
+              <KeyRound className="h-3.5 w-3.5 shrink-0" />
+              Вы вошли по временному паролю — задайте собственный пароль для
+              безопасности аккаунта.
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => onOpenChangePassword?.()}
+            >
+              Сменить пароль
+            </Button>
+          </div>
+        )}
 
         {/* Page Content */}
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden">

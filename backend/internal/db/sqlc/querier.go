@@ -14,6 +14,8 @@ type Querier interface {
 	// Каждый запрос считается строго в рамках одной organization_id; сводка по нескольким клиникам собирается в сервисе.
 	AnalyticsLeadsByStatus(ctx context.Context, organizationID string) ([]AnalyticsLeadsByStatusRow, error)
 	AnalyticsLeadsByType(ctx context.Context, arg AnalyticsLeadsByTypeParams) (AnalyticsLeadsByTypeRow, error)
+	ConsumeUserActionToken(ctx context.Context, arg ConsumeUserActionTokenParams) (UserActionToken, error)
+	CountActiveAdminsByOrg(ctx context.Context, organizationID string) (int64, error)
 	CreateAuditLog(ctx context.Context, arg CreateAuditLogParams) (AuditLog, error)
 	CreateAutomationRule(ctx context.Context, arg CreateAutomationRuleParams) (AutomationRule, error)
 	CreateContact(ctx context.Context, arg CreateContactParams) (Contact, error)
@@ -26,6 +28,7 @@ type Querier interface {
 	CreateProject(ctx context.Context, arg CreateProjectParams) (Project, error)
 	CreateTask(ctx context.Context, arg CreateTaskParams) (Task, error)
 	CreateUser(ctx context.Context, arg CreateUserParams) (User, error)
+	CreateUserActionToken(ctx context.Context, arg CreateUserActionTokenParams) (UserActionToken, error)
 	DeleteAutomationRule(ctx context.Context, arg DeleteAutomationRuleParams) error
 	DeleteContact(ctx context.Context, arg DeleteContactParams) error
 	DeleteDialog(ctx context.Context, arg DeleteDialogParams) error
@@ -52,9 +55,13 @@ type Querier interface {
 	GetTaskByID(ctx context.Context, arg GetTaskByIDParams) (Task, error)
 	GetTaskByIDAndScope(ctx context.Context, arg GetTaskByIDAndScopeParams) (Task, error)
 	GetTaskWithRefsByIDAndScopes(ctx context.Context, arg GetTaskWithRefsByIDAndScopesParams) (GetTaskWithRefsByIDAndScopesRow, error)
+	// tenancy:global (public one-time invite/reset token lookup by cryptographic SHA-256 hash)
+	GetUserActionTokenByHash(ctx context.Context, tokenHash string) (GetUserActionTokenByHashRow, error)
 	GetUserByEmail(ctx context.Context, email string) (User, error)
 	GetUserByID(ctx context.Context, arg GetUserByIDParams) (User, error)
 	HealthPing(ctx context.Context) (int32, error)
+	InvalidateUserActionTokens(ctx context.Context, arg InvalidateUserActionTokensParams) error
+	ListActiveUsersByOrg(ctx context.Context, organizationID string) ([]User, error)
 	ListAuditLogsByOrg(ctx context.Context, arg ListAuditLogsByOrgParams) ([]AuditLog, error)
 	ListAutomationRulesByOrg(ctx context.Context, organizationID string) ([]AutomationRule, error)
 	ListContactsByOrg(ctx context.Context, organizationID string) ([]Contact, error)
@@ -89,6 +96,8 @@ type Querier interface {
 	UpdateTask(ctx context.Context, arg UpdateTaskParams) (Task, error)
 	UpdateTaskInScopes(ctx context.Context, arg UpdateTaskInScopesParams) (Task, error)
 	UpdateUserActive(ctx context.Context, arg UpdateUserActiveParams) (User, error)
+	UpdateUserByAdmin(ctx context.Context, arg UpdateUserByAdminParams) (User, error)
+	UpdateUserPassword(ctx context.Context, arg UpdateUserPasswordParams) (User, error)
 	UpsertContactByID(ctx context.Context, arg UpsertContactByIDParams) (Contact, error)
 	UpsertContactByIGUsername(ctx context.Context, arg UpsertContactByIGUsernameParams) (Contact, error)
 	UpsertContactByPhone(ctx context.Context, arg UpsertContactByPhoneParams) (Contact, error)

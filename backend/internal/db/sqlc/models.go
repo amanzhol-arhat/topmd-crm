@@ -143,12 +143,27 @@ type Task struct {
 }
 
 type User struct {
+	ID                 pgtype.UUID        `json:"id"`
+	OrganizationID     string             `json:"organization_id"`
+	Email              string             `json:"email"`
+	PasswordHash       string             `json:"password_hash"`
+	FullName           string             `json:"full_name"`
+	Role               string             `json:"role"`
+	IsActive           bool               `json:"is_active"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	TokenVersion       int32              `json:"token_version"`
+	MustChangePassword bool               `json:"must_change_password"`
+	PasswordUpdatedAt  pgtype.Timestamptz `json:"password_updated_at"`
+}
+
+type UserActionToken struct {
 	ID             pgtype.UUID        `json:"id"`
 	OrganizationID string             `json:"organization_id"`
-	Email          string             `json:"email"`
-	PasswordHash   string             `json:"password_hash"`
-	FullName       string             `json:"full_name"`
-	Role           string             `json:"role"`
-	IsActive       bool               `json:"is_active"`
+	UserID         pgtype.UUID        `json:"user_id"`
+	Purpose        string             `json:"purpose"`
+	TokenHash      string             `json:"token_hash"`
+	ExpiresAt      pgtype.Timestamptz `json:"expires_at"`
+	UsedAt         pgtype.Timestamptz `json:"used_at"`
+	CreatedBy      pgtype.UUID        `json:"created_by"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 }

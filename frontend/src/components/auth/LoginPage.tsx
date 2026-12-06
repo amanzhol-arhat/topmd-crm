@@ -9,6 +9,7 @@ import type { UserProfile } from "@/types/crm";
 
 interface LoginPageProps {
   isDemoSource: boolean;
+  notice?: string | null;
   onSuccess: (user: UserProfile) => void;
 }
 
@@ -40,7 +41,11 @@ const DEMO_ACCOUNTS = [
   },
 ];
 
-export function LoginPage({ isDemoSource, onSuccess }: LoginPageProps) {
+export function LoginPage({
+  isDemoSource,
+  notice,
+  onSuccess,
+}: LoginPageProps) {
   const [email, setEmail] = useState(isDemoSource ? "operator@rakhat.kz" : "");
   const [password, setPassword] = useState(isDemoSource ? "TopMD2026!" : "");
   const [submitting, setSubmitting] = useState(false);
@@ -106,6 +111,16 @@ export function LoginPage({ isDemoSource, onSuccess }: LoginPageProps) {
             </p>
           </div>
 
+          {notice && !error && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-xl border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning-strong"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{notice}</span>
+            </div>
+          )}
+
           {error && (
             <div
               role="alert"
@@ -161,6 +176,10 @@ export function LoginPage({ isDemoSource, onSuccess }: LoginPageProps) {
           <Button type="submit" className="w-full" disabled={submitting}>
             {submitting ? "Входим..." : "Войти"}
           </Button>
+
+          <p className="text-center text-[11px] text-muted">
+            Забыли пароль? Обратитесь к администратору вашей клиники для сброса.
+          </p>
 
           {isDemoSource && (
             <div className="border-t border-divider pt-4">

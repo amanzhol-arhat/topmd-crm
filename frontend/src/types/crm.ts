@@ -12,6 +12,7 @@ export interface UserProfile {
   full_name: string;
   role: UserRole;
   pii_masked: boolean;
+  must_change_password?: boolean;
 }
 
 export interface DependencyStatus {
@@ -485,6 +486,7 @@ export type NavSectionId =
   | "projects"
   | "tasks"
   | "analytics"
+  | "staff"
   | "automation"
   | "documents"
   | "kb";
@@ -699,4 +701,65 @@ export interface AnalyticsSummary {
   by_status: AnalyticsBucket[];
   by_channel: AnalyticsBucket[];
   generated_at: string;
+}
+
+// --- CRM-18: Сотрудники и пароли ---
+
+export type ClinicStaffRole = "clinic_operator" | "clinic_admin";
+export type StaffProvisionMode = "temporary_password" | "invite_link";
+export type ResetPasswordMode = "temporary_password" | "reset_link";
+
+export interface StaffUserDTO {
+  id: string;
+  organization_id: string;
+  email: string;
+  full_name: string;
+  role: UserRole;
+  is_active: boolean;
+  must_change_password: boolean;
+  password_updated_at?: string | null;
+  created_at: string;
+}
+
+export interface CreateStaffPayload {
+  full_name: string;
+  email: string;
+  role: ClinicStaffRole;
+  mode: StaffProvisionMode;
+  password?: string;
+}
+
+export interface CreateStaffResult {
+  user: StaffUserDTO;
+  mode: StaffProvisionMode;
+  temporary_password?: string;
+  action_link_path?: string;
+  action_token_expires_at?: string;
+}
+
+export interface UpdateStaffPayload {
+  full_name?: string;
+  role?: ClinicStaffRole;
+  is_active?: boolean;
+}
+
+export interface ResetStaffPasswordPayload {
+  mode: ResetPasswordMode;
+  password?: string;
+}
+
+export interface ResetStaffPasswordResult {
+  user: StaffUserDTO;
+  mode: ResetPasswordMode;
+  temporary_password?: string;
+  action_link_path?: string;
+  action_token_expires_at?: string;
+}
+
+export interface ActionTokenInfo {
+  purpose: "invite" | "reset_password";
+  email: string;
+  full_name: string;
+  organization_name: string;
+  expires_at: string;
 }

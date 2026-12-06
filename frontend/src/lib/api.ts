@@ -1,4 +1,5 @@
 import type {
+  ActionTokenInfo,
   AnalyticsSummary,
   BookLeadPayload,
   BookLeadResult,
@@ -9,6 +10,8 @@ import type {
   CreateLeadPayload,
   CreateLeadResult,
   CreateProjectPayload,
+  CreateStaffPayload,
+  CreateStaffResult,
   CreateTaskPayload,
   DialogListResponse,
   DialogMessagesResponse,
@@ -21,13 +24,17 @@ import type {
   ReleaseDialogResult,
   RescheduleBookingPayload,
   RescheduleBookingResult,
+  ResetStaffPasswordPayload,
+  ResetStaffPasswordResult,
   RevealContactResult,
   SendDialogMessageResult,
   SlotsResponse,
+  StaffUserDTO,
   TakeoverDialogResult,
   TaskDTO,
   UpdateLeadPayload,
   UpdateProjectPayload,
+  UpdateStaffPayload,
   UpdateTaskPayload,
   UserProfile,
 } from "@/types/crm";
@@ -71,6 +78,24 @@ interface RawErrorPayload {
   cancelled_external_ref?: string;
 }
 
+type UnauthorizedHandler = () => void;
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+
+/** Registers a callback invoked when a protected API request receives HTTP 401. */
+export function setUnauthorizedHandler(
+  handler: UnauthorizedHandler | null,
+): void {
+  unauthorizedHandler = handler;
+}
+
+const PUBLIC_AUTH_PATHS = new Set([
+  "/api/auth/login",
+  "/api/auth/logout",
+  "/api/auth/me",
+  "/api/auth/action-token",
+  "/api/auth/setup-password",
+]);
+
 async function requestJSON<T>(
   url: string,
   init: RequestInit = {},
@@ -97,6 +122,10 @@ async function requestJSON<T>(
   }
 
   if (!res.ok) {
+    const pathname = url.split("?")[0];
+    if (res.status === 401 && !PUBLIC_AUTH_PATHS.has(pathname)) {
+      unauthorizedHandler?.();
+    }
     const errPayload = (payload ?? {}) as RawErrorPayload;
     const message =
       errPayload.error ||
@@ -142,6 +171,85 @@ export async function logout(): Promise<void> {
   await requestJSON<{ status: string }>("/api/auth/logout", {
     method: "POST",
   });
+}
+
+export async function changeOwnPassword(
+  currentPassword: string,
+  newPassword: string,
+): Promise<UserProfile> {
+  const data = await requestJSON<{ user: UserProfile }>("/api/auth/password", {
+    method: "POST",
+    body: JSON.stringify({
+      current_password: currentPassword,
+      new_password: newPassword,
+    }),
+  });
+  return data.user;
+}
+
+export async function inspectActionToken(
+  token: string,
+): Promise<ActionTokenInfo> {
+  const qs = new URLSearchParams({ token });
+  return requestJSON<ActionTokenInfo>(`/api/auth/action-token?${qs.toString()}`);
+}
+
+export async function setupPasswordWithToken(
+  token: string,
+  newPassword: string,
+): Promise<UserProfile> {
+  const data = await requestJSON<{ user: UserProfile }>(
+    "/api/auth/setup-password",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        token,
+        new_password: newPassword,
+      }),
+    },
+  );
+  return data.user;
+}
+
+export async function listStaffUsers(): Promise<StaffUserDTO[]> {
+  const data = await requestJSON<{ items: StaffUserDTO[] }>("/api/users");
+  return data.items ?? [];
+}
+
+export async function createStaffUser(
+  payload: CreateStaffPayload,
+): Promise<CreateStaffResult> {
+  return requestJSON<CreateStaffResult>("/api/users", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateStaffUser(
+  id: string,
+  payload: UpdateStaffPayload,
+): Promise<StaffUserDTO> {
+  const data = await requestJSON<{ user: StaffUserDTO }>(
+    `/api/users/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+  return data.user;
+}
+
+export async function resetStaffPassword(
+  id: string,
+  payload: ResetStaffPasswordPayload,
+): Promise<ResetStaffPasswordResult> {
+  return requestJSON<ResetStaffPasswordResult>(
+    `/api/users/${encodeURIComponent(id)}/reset-password`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export interface ListLeadsParams {

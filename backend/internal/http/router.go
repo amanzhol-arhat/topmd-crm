@@ -17,6 +17,7 @@ import (
 type RouterOptions struct {
 	Health        *service.HealthService
 	Auth          *service.AuthService
+	Users         *service.UserService
 	Contacts      *service.ContactService
 	Tasks         *service.TaskService
 	Projects      *service.ProjectService
@@ -42,6 +43,7 @@ func NewRouter(opts RouterOptions) http.Handler {
 
 	hh := &healthHandler{svc: opts.Health}
 	ah := &authHandler{svc: opts.Auth, cookieSecure: opts.CookieSecure}
+	uh := &userHandler{svc: opts.Users, cookieSecure: opts.CookieSecure}
 	ch := &contactHandler{svc: opts.Contacts}
 	th := &taskHandler{svc: opts.Tasks}
 	ph := &projectHandler{svc: opts.Projects}
@@ -72,6 +74,8 @@ func NewRouter(opts RouterOptions) http.Handler {
 		std.Route("/api", func(api chi.Router) {
 			api.Post("/auth/login", ah.Login)
 			api.Post("/auth/logout", ah.Logout)
+			api.Get("/auth/action-token", uh.InspectActionToken)
+			api.Post("/auth/setup-password", uh.SetupPasswordWithToken)
 
 			api.With(RequireWebhookSecret(opts.WebhookSecret)).Route("/webhooks", func(wr chi.Router) {
 				wr.Post("/omnichannel", wh.Omnichannel)
@@ -87,6 +91,19 @@ func NewRouter(opts RouterOptions) http.Handler {
 				authed.Use(AuthMiddleware(opts.Auth))
 
 				authed.Get("/auth/me", ah.Me)
+				authed.Post("/auth/password", uh.ChangeOwnPassword)
+
+				authed.With(RequireRoles(
+					service.RoleClinicAdmin,
+					service.RoleClinicOperator,
+					service.RoleTopMDTeam,
+				)).Get("/users", uh.List)
+
+				authed.With(RequireRoles(service.RoleClinicAdmin)).Group(func(ur chi.Router) {
+					ur.Post("/users", uh.Create)
+					ur.Patch("/users/{id}", uh.Update)
+					ur.Post("/users/{id}/reset-password", uh.ResetPassword)
+				})
 
 				authed.With(RequireRoles(
 					service.RoleClinicOperator,

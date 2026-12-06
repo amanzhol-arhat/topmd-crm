@@ -8,8 +8,8 @@
 - **Формат:** JSON (`Content-Type: application/json`)
 - **Аутентификация и контекст:**
   - Сессия передаётся через HttpOnly cookie `topmd_session` (`SameSite=Lax`, `Path=/`, `Secure` в HTTPS / при `COOKIE_SECURE=true`) с fallback на заголовок `Authorization: Bearer <jwt>`.
-  - Подпись токена: JWT `HS256` (`sub`, `org_id`, `role`, `iat`, `exp`, TTL 24h), секрет `JWT_SECRET`.
-  - Auth middleware кладёт `Principal` (`UserID`, `OrganizationID`, `Role`) в `r.Context()`. Для ролей клиник поле/параметр `organization_id` от клиента полностью игнорируется.
+  - Подпись токена: JWT `HS256` (`sub`, `org_id`, `role`, `tv`, `iat`, `exp`, TTL 24h), секрет `JWT_SECRET`.
+  - Auth middleware (`AuthenticateToken`) проверяет подпись/срок JWT **и** актуальное состояние пользователя в БД (`is_active = true`, совпадение `role` и `token_version`), затем кладёт `Principal` (`UserID`, `OrganizationID`, `Role`, `TokenVersion`) в `r.Context()`. При отключении пользователя, смене роли или смене/сбросе пароля все старые сессии мгновенно перестают работать (`401 Unauthorized`). Для ролей клиник поле/параметр `organization_id` от клиента полностью игнорируется.
 - **Матрица ролей (RBAC):**
 
 | Роль | Контур (`organization_id`) | Контакты / PII | `POST /api/contacts/:id/reveal` | Заявки (`/api/leads/*`) | Задачи (`tasks.scope`) | `GET /api/audit-logs` |
@@ -35,7 +35,14 @@
 | `GET` | `/api/health` | public | Алиас `/healthz` под префиксом `/api` | implemented (CRM-1) |
 | `POST` | `/api/auth/login` | public | Проверка `email`/`password` (`bcrypt`), установка HttpOnly cookie `topmd_session` (HS256 JWT), возврат `{"user": {...}}` без `password_hash` | implemented (CRM-3) |
 | `POST` | `/api/auth/logout` | public | Сброс HttpOnly cookie `topmd_session` (`MaxAge=-1`) | implemented (CRM-3) |
-| `GET` | `/api/auth/me` | any authenticated | Текущий профиль пользователя и организации из БД (`is_active` проверяется повторно) | implemented (CRM-3) |
+| `GET` | `/api/auth/me` | any authenticated | Текущий профиль пользователя и организации из БД (`is_active`, `role` и `token_version` проверяются на каждый запрос) | implemented (CRM-3, CRM-18) |
+| `POST` | `/api/auth/password` | any authenticated | Смена собственного пароля (`current_password`, `new_password` >= 8 символов): обновляет `password_hash`, сбрасывает `must_change_password`, инкрементирует `token_version` (инвалидируя остальные сессии), пишет `audit_logs` (`auth.change_password`) и перевыпускает cookie `topmd_session` | implemented (CRM-18) |
+| `GET` | `/api/auth/action-token` | public | Проверка одноразового токена приглашения/сброса пароля (`?token=...`, поиск по SHA-256 хешу в `user_action_tokens`) без его расходования; возвращает `purpose`, `email`, `full_name`, `organization_name`, `expires_at` (`410 Gone` при просроченном/использованном токене) | implemented (CRM-18) |
+| `POST` | `/api/auth/setup-password` | public | Завершение приглашения или сброса пароля по одноразовой ссылке (`{"token", "new_password"}`): атомарно погашает токен, обновляет пароль, инкрементирует `token_version`, пишет `audit_logs` и выдаёт HttpOnly cookie `topmd_session` | implemented (CRM-18) |
+| `GET` | `/api/users` | `clinic_admin`, `clinic_operator`, `topmd_team` | Список сотрудников строго своей `organization_id` (без `password_hash`): `clinic_admin` видит всех (активных и отключённых), `clinic_operator` и `topmd_team` — только активных коллег своей организации (для выбора ответственного/исполнителя); `topmd_support` → `403` | implemented (CRM-18) |
+| `POST` | `/api/users` | `clinic_admin` | Создание сотрудника своей клиники (`clinic_operator` / `clinic_admin`): режим `temporary_password` (Вариант A, генерация/задание временного пароля) или `invite_link` (Вариант B, одноразовая ссылка `/set-password?token=...` на 24ч), `must_change_password = true`, запись в `audit_logs` (`user.create`) | implemented (CRM-18) |
+| `PATCH` | `/api/users/{id}` | `clinic_admin` | Обновление `full_name`, `role` (`clinic_operator`/`clinic_admin`), `is_active` сотрудника своей клиники (`404` для чужой); запрещено отключать/разжаловать себя и последнего активного админа; смена роли/статуса инкрементирует `token_version` и гасит токены; запись в `audit_logs` | implemented (CRM-18) |
+| `POST` | `/api/users/{id}/reset-password` | `clinic_admin` | Сброс пароля активного сотрудника своей клиники (`404` для чужой) через `temporary_password` (Вариант A) или `reset_link` (Вариант B, 24ч); мгновенно инкрементирует `token_version` (завершая все активные сессии сотрудника) и пишет `audit_logs` (`user.reset_password`) | implemented (CRM-18) |
 | `GET` | `/api/contacts` | `clinic_operator`, `clinic_admin`, `topmd_support` | Список контактов: для клиник — строго своя `organization_id`; для `topmd_support` — только клиники с `support_access = true` (опц. `?organization_id=rakhat`) в режиме PII Masking | implemented (CRM-3) |
 | `GET` | `/api/contacts/{id}` | `clinic_operator`, `clinic_admin`, `topmd_support` | Карточка контакта (`404` при запросе чужой клиники; PII Masking для `topmd_support`) | implemented (CRM-3) |
 | `POST` | `/api/contacts/{id}/reveal` | `topmd_support` | Раскрытие полного ФИО/телефона с обязательным `reason` и синхронной записью в `audit_logs` (`action = 'pii.reveal_phone'`) | implemented (CRM-3) |
@@ -87,11 +94,24 @@
         "email": "operator@rakhat.kz",
         "full_name": "Оператор 1 (Айгерим)",
         "role": "clinic_operator",
-        "pii_masked": false
+        "pii_masked": false,
+        "must_change_password": false
       }
     }
     ```
   - Errors: `400 Bad Request` (битый JSON), `401 Unauthorized` (неверный логин/пароль или `is_active = false`).
+- **`POST /api/auth/password`** (любая авторизованная роль)
+  - Request: `{"current_password": "...", "new_password": "..."}` (минимум 8 символов, максимум 72 байта, отличен от текущего).
+  - Response `200 OK` (+ обновлённая cookie `topmd_session`): `{"user": UserProfile}`. Остальные старые сессии пользователя мгновенно получают `401`.
+  - Errors: `400 Bad Request` (`invalid_current_password`, `password_too_short`, `password_unchanged`), `401 Unauthorized`.
+- **`GET /api/auth/action-token?token=<raw>`** (public) и **`POST /api/auth/setup-password`** (public)
+  - Вариант B (одноразовая ссылка `/set-password?token=...`, TTL 24 ч, в БД хранится только `SHA-256` хеш токена).
+  - `POST /api/auth/setup-password`: Request `{"token": "...", "new_password": "..."}` → Response `200 OK` (+ cookie `topmd_session`) `{"user": UserProfile}`. Повторное использование токена или истёкший срок → `410 Gone` (`code: "token_invalid_or_expired"`).
+- **Управление сотрудниками (`/api/users/*`, CRM-18)**
+  - `GET /api/users` — `{"items": [StaffUserDTO]}` (`id`, `organization_id`, `email`, `full_name`, `role`, `is_active`, `must_change_password`, `password_updated_at`, `created_at`; `password_hash` никогда не отдаётся).
+  - `POST /api/users` (`clinic_admin`) — Request `{"full_name", "email", "role": "clinic_operator"|"clinic_admin", "mode": "temporary_password"|"invite_link", "password"?: "..."}` → `201 Created`: `{"user", "mode", "temporary_password"?, "action_link_path"?, "action_token_expires_at"?}`. Errors: `400` (валидация/недопустимая роль), `403`, `409 Conflict` (`email_exists`).
+  - `PATCH /api/users/{id}` (`clinic_admin`) — Request `{"full_name"?, "role"?, "is_active"?}` → `200 OK`: `{"user": StaffUserDTO}`. Защиты: `cannot_deactivate_self`, `cannot_demote_self`, `last_active_admin` (`400`), чужая клиника → `404`.
+  - `POST /api/users/{id}/reset-password` (`clinic_admin`) — Request `{"mode": "temporary_password"|"reset_link", "password"?: "..."}` → `200 OK`: `{"user", "mode", "temporary_password"?, "action_link_path"?, "action_token_expires_at"?}`. Отключённый сотрудник → `409 Conflict` (`user_inactive`), чужая клиника → `404`.
 
 ### 2.2. Контракт PII Masking & Reveal
 

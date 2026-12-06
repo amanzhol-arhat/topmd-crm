@@ -11,19 +11,62 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const consumeUserActionToken = `-- name: ConsumeUserActionToken :one
+UPDATE user_action_tokens
+SET used_at = now()
+WHERE id = $1 AND organization_id = $2 AND used_at IS NULL AND expires_at > now()
+RETURNING id, organization_id, user_id, purpose, token_hash, expires_at, used_at, created_by, created_at
+`
+
+type ConsumeUserActionTokenParams struct {
+	ID             pgtype.UUID `json:"id"`
+	OrganizationID string      `json:"organization_id"`
+}
+
+func (q *Queries) ConsumeUserActionToken(ctx context.Context, arg ConsumeUserActionTokenParams) (UserActionToken, error) {
+	row := q.db.QueryRow(ctx, consumeUserActionToken, arg.ID, arg.OrganizationID)
+	var i UserActionToken
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.UserID,
+		&i.Purpose,
+		&i.TokenHash,
+		&i.ExpiresAt,
+		&i.UsedAt,
+		&i.CreatedBy,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const countActiveAdminsByOrg = `-- name: CountActiveAdminsByOrg :one
+SELECT COUNT(*)::bigint AS count
+FROM users
+WHERE organization_id = $1 AND role = 'clinic_admin' AND is_active = true
+`
+
+func (q *Queries) CountActiveAdminsByOrg(ctx context.Context, organizationID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countActiveAdminsByOrg, organizationID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createUser = `-- name: CreateUser :one
-INSERT INTO users (organization_id, email, password_hash, full_name, role, is_active)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, organization_id, email, password_hash, full_name, role, is_active, created_at
+INSERT INTO users (organization_id, email, password_hash, full_name, role, is_active, must_change_password)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+RETURNING id, organization_id, email, password_hash, full_name, role, is_active, created_at, token_version, must_change_password, password_updated_at
 `
 
 type CreateUserParams struct {
-	OrganizationID string `json:"organization_id"`
-	Email          string `json:"email"`
-	PasswordHash   string `json:"password_hash"`
-	FullName       string `json:"full_name"`
-	Role           string `json:"role"`
-	IsActive       bool   `json:"is_active"`
+	OrganizationID     string `json:"organization_id"`
+	Email              string `json:"email"`
+	PasswordHash       string `json:"password_hash"`
+	FullName           string `json:"full_name"`
+	Role               string `json:"role"`
+	IsActive           bool   `json:"is_active"`
+	MustChangePassword bool   `json:"must_change_password"`
 }
 
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, error) {
@@ -34,6 +77,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		arg.FullName,
 		arg.Role,
 		arg.IsActive,
+		arg.MustChangePassword,
 	)
 	var i User
 	err := row.Scan(
@@ -45,12 +89,119 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.Role,
 		&i.IsActive,
 		&i.CreatedAt,
+		&i.TokenVersion,
+		&i.MustChangePassword,
+		&i.PasswordUpdatedAt,
+	)
+	return i, err
+}
+
+const createUserActionToken = `-- name: CreateUserActionToken :one
+INSERT INTO user_action_tokens (organization_id, user_id, purpose, token_hash, expires_at, created_by)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, organization_id, user_id, purpose, token_hash, expires_at, used_at, created_by, created_at
+`
+
+type CreateUserActionTokenParams struct {
+	OrganizationID string             `json:"organization_id"`
+	UserID         pgtype.UUID        `json:"user_id"`
+	Purpose        string             `json:"purpose"`
+	TokenHash      string             `json:"token_hash"`
+	ExpiresAt      pgtype.Timestamptz `json:"expires_at"`
+	CreatedBy      pgtype.UUID        `json:"created_by"`
+}
+
+func (q *Queries) CreateUserActionToken(ctx context.Context, arg CreateUserActionTokenParams) (UserActionToken, error) {
+	row := q.db.QueryRow(ctx, createUserActionToken,
+		arg.OrganizationID,
+		arg.UserID,
+		arg.Purpose,
+		arg.TokenHash,
+		arg.ExpiresAt,
+		arg.CreatedBy,
+	)
+	var i UserActionToken
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.UserID,
+		&i.Purpose,
+		&i.TokenHash,
+		&i.ExpiresAt,
+		&i.UsedAt,
+		&i.CreatedBy,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getUserActionTokenByHash = `-- name: GetUserActionTokenByHash :one
+SELECT
+    t.id,
+    t.organization_id,
+    t.user_id,
+    t.purpose,
+    t.token_hash,
+    t.expires_at,
+    t.used_at,
+    t.created_by,
+    t.created_at,
+    u.email AS user_email,
+    u.full_name AS user_full_name,
+    u.role AS user_role,
+    u.is_active AS user_is_active,
+    u.token_version AS user_token_version,
+    o.name AS organization_name
+FROM user_action_tokens t
+JOIN users u ON u.id = t.user_id AND u.organization_id = t.organization_id
+JOIN organizations o ON o.id = t.organization_id
+WHERE t.token_hash = $1
+`
+
+type GetUserActionTokenByHashRow struct {
+	ID               pgtype.UUID        `json:"id"`
+	OrganizationID   string             `json:"organization_id"`
+	UserID           pgtype.UUID        `json:"user_id"`
+	Purpose          string             `json:"purpose"`
+	TokenHash        string             `json:"token_hash"`
+	ExpiresAt        pgtype.Timestamptz `json:"expires_at"`
+	UsedAt           pgtype.Timestamptz `json:"used_at"`
+	CreatedBy        pgtype.UUID        `json:"created_by"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UserEmail        string             `json:"user_email"`
+	UserFullName     string             `json:"user_full_name"`
+	UserRole         string             `json:"user_role"`
+	UserIsActive     bool               `json:"user_is_active"`
+	UserTokenVersion int32              `json:"user_token_version"`
+	OrganizationName string             `json:"organization_name"`
+}
+
+// tenancy:global (public one-time invite/reset token lookup by cryptographic SHA-256 hash)
+func (q *Queries) GetUserActionTokenByHash(ctx context.Context, tokenHash string) (GetUserActionTokenByHashRow, error) {
+	row := q.db.QueryRow(ctx, getUserActionTokenByHash, tokenHash)
+	var i GetUserActionTokenByHashRow
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.UserID,
+		&i.Purpose,
+		&i.TokenHash,
+		&i.ExpiresAt,
+		&i.UsedAt,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UserEmail,
+		&i.UserFullName,
+		&i.UserRole,
+		&i.UserIsActive,
+		&i.UserTokenVersion,
+		&i.OrganizationName,
 	)
 	return i, err
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, organization_id, email, password_hash, full_name, role, is_active, created_at
+SELECT id, organization_id, email, password_hash, full_name, role, is_active, created_at, token_version, must_change_password, password_updated_at
 FROM users
 WHERE email = $1
 `
@@ -67,12 +218,15 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 		&i.Role,
 		&i.IsActive,
 		&i.CreatedAt,
+		&i.TokenVersion,
+		&i.MustChangePassword,
+		&i.PasswordUpdatedAt,
 	)
 	return i, err
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, organization_id, email, password_hash, full_name, role, is_active, created_at
+SELECT id, organization_id, email, password_hash, full_name, role, is_active, created_at, token_version, must_change_password, password_updated_at
 FROM users
 WHERE id = $1 AND organization_id = $2
 `
@@ -94,15 +248,73 @@ func (q *Queries) GetUserByID(ctx context.Context, arg GetUserByIDParams) (User,
 		&i.Role,
 		&i.IsActive,
 		&i.CreatedAt,
+		&i.TokenVersion,
+		&i.MustChangePassword,
+		&i.PasswordUpdatedAt,
 	)
 	return i, err
 }
 
+const invalidateUserActionTokens = `-- name: InvalidateUserActionTokens :exec
+UPDATE user_action_tokens
+SET used_at = now()
+WHERE user_id = $1 AND organization_id = $2 AND used_at IS NULL
+`
+
+type InvalidateUserActionTokensParams struct {
+	UserID         pgtype.UUID `json:"user_id"`
+	OrganizationID string      `json:"organization_id"`
+}
+
+func (q *Queries) InvalidateUserActionTokens(ctx context.Context, arg InvalidateUserActionTokensParams) error {
+	_, err := q.db.Exec(ctx, invalidateUserActionTokens, arg.UserID, arg.OrganizationID)
+	return err
+}
+
+const listActiveUsersByOrg = `-- name: ListActiveUsersByOrg :many
+SELECT id, organization_id, email, password_hash, full_name, role, is_active, created_at, token_version, must_change_password, password_updated_at
+FROM users
+WHERE organization_id = $1 AND is_active = true
+ORDER BY full_name ASC, email ASC
+`
+
+func (q *Queries) ListActiveUsersByOrg(ctx context.Context, organizationID string) ([]User, error) {
+	rows, err := q.db.Query(ctx, listActiveUsersByOrg, organizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []User{}
+	for rows.Next() {
+		var i User
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrganizationID,
+			&i.Email,
+			&i.PasswordHash,
+			&i.FullName,
+			&i.Role,
+			&i.IsActive,
+			&i.CreatedAt,
+			&i.TokenVersion,
+			&i.MustChangePassword,
+			&i.PasswordUpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUsersByOrg = `-- name: ListUsersByOrg :many
-SELECT id, organization_id, email, password_hash, full_name, role, is_active, created_at
+SELECT id, organization_id, email, password_hash, full_name, role, is_active, created_at, token_version, must_change_password, password_updated_at
 FROM users
 WHERE organization_id = $1
-ORDER BY created_at ASC, email ASC
+ORDER BY is_active DESC, created_at ASC, email ASC
 `
 
 func (q *Queries) ListUsersByOrg(ctx context.Context, organizationID string) ([]User, error) {
@@ -123,6 +335,9 @@ func (q *Queries) ListUsersByOrg(ctx context.Context, organizationID string) ([]
 			&i.Role,
 			&i.IsActive,
 			&i.CreatedAt,
+			&i.TokenVersion,
+			&i.MustChangePassword,
+			&i.PasswordUpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -136,9 +351,10 @@ func (q *Queries) ListUsersByOrg(ctx context.Context, organizationID string) ([]
 
 const updateUserActive = `-- name: UpdateUserActive :one
 UPDATE users
-SET is_active = $3
+SET is_active = $3,
+    token_version = CASE WHEN is_active <> $3 THEN token_version + 1 ELSE token_version END
 WHERE id = $1 AND organization_id = $2
-RETURNING id, organization_id, email, password_hash, full_name, role, is_active, created_at
+RETURNING id, organization_id, email, password_hash, full_name, role, is_active, created_at, token_version, must_change_password, password_updated_at
 `
 
 type UpdateUserActiveParams struct {
@@ -159,6 +375,93 @@ func (q *Queries) UpdateUserActive(ctx context.Context, arg UpdateUserActivePara
 		&i.Role,
 		&i.IsActive,
 		&i.CreatedAt,
+		&i.TokenVersion,
+		&i.MustChangePassword,
+		&i.PasswordUpdatedAt,
+	)
+	return i, err
+}
+
+const updateUserByAdmin = `-- name: UpdateUserByAdmin :one
+UPDATE users
+SET full_name = $3,
+    role = $4,
+    is_active = $5,
+    token_version = CASE WHEN role <> $4 OR is_active <> $5 THEN token_version + 1 ELSE token_version END
+WHERE id = $1 AND organization_id = $2
+RETURNING id, organization_id, email, password_hash, full_name, role, is_active, created_at, token_version, must_change_password, password_updated_at
+`
+
+type UpdateUserByAdminParams struct {
+	ID             pgtype.UUID `json:"id"`
+	OrganizationID string      `json:"organization_id"`
+	FullName       string      `json:"full_name"`
+	Role           string      `json:"role"`
+	IsActive       bool        `json:"is_active"`
+}
+
+func (q *Queries) UpdateUserByAdmin(ctx context.Context, arg UpdateUserByAdminParams) (User, error) {
+	row := q.db.QueryRow(ctx, updateUserByAdmin,
+		arg.ID,
+		arg.OrganizationID,
+		arg.FullName,
+		arg.Role,
+		arg.IsActive,
+	)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.Email,
+		&i.PasswordHash,
+		&i.FullName,
+		&i.Role,
+		&i.IsActive,
+		&i.CreatedAt,
+		&i.TokenVersion,
+		&i.MustChangePassword,
+		&i.PasswordUpdatedAt,
+	)
+	return i, err
+}
+
+const updateUserPassword = `-- name: UpdateUserPassword :one
+UPDATE users
+SET password_hash = $3,
+    must_change_password = $4,
+    password_updated_at = now(),
+    token_version = token_version + 1
+WHERE id = $1 AND organization_id = $2
+RETURNING id, organization_id, email, password_hash, full_name, role, is_active, created_at, token_version, must_change_password, password_updated_at
+`
+
+type UpdateUserPasswordParams struct {
+	ID                 pgtype.UUID `json:"id"`
+	OrganizationID     string      `json:"organization_id"`
+	PasswordHash       string      `json:"password_hash"`
+	MustChangePassword bool        `json:"must_change_password"`
+}
+
+func (q *Queries) UpdateUserPassword(ctx context.Context, arg UpdateUserPasswordParams) (User, error) {
+	row := q.db.QueryRow(ctx, updateUserPassword,
+		arg.ID,
+		arg.OrganizationID,
+		arg.PasswordHash,
+		arg.MustChangePassword,
+	)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.Email,
+		&i.PasswordHash,
+		&i.FullName,
+		&i.Role,
+		&i.IsActive,
+		&i.CreatedAt,
+		&i.TokenVersion,
+		&i.MustChangePassword,
+		&i.PasswordUpdatedAt,
 	)
 	return i, err
 }
@@ -172,7 +475,7 @@ SET organization_id = EXCLUDED.organization_id,
     full_name = EXCLUDED.full_name,
     role = EXCLUDED.role,
     is_active = EXCLUDED.is_active
-RETURNING id, organization_id, email, password_hash, full_name, role, is_active, created_at
+RETURNING id, organization_id, email, password_hash, full_name, role, is_active, created_at, token_version, must_change_password, password_updated_at
 `
 
 type UpsertUserByEmailParams struct {
@@ -205,6 +508,9 @@ func (q *Queries) UpsertUserByEmail(ctx context.Context, arg UpsertUserByEmailPa
 		&i.Role,
 		&i.IsActive,
 		&i.CreatedAt,
+		&i.TokenVersion,
+		&i.MustChangePassword,
+		&i.PasswordUpdatedAt,
 	)
 	return i, err
 }

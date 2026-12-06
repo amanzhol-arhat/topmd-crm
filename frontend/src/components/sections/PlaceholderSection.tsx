@@ -18,7 +18,7 @@ interface SectionInfo {
 }
 
 const SECTION_COPY: Record<
-  Exclude<NavSectionId, "leads" | "dialogs">,
+  Exclude<NavSectionId, "leads" | "dialogs" | "staff">,
   SectionInfo
 > = {
   contacts: {
@@ -111,7 +111,7 @@ const SECTION_COPY: Record<
 };
 
 interface PlaceholderSectionProps {
-  section: Exclude<NavSectionId, "leads" | "dialogs">;
+  section: Exclude<NavSectionId, "leads" | "dialogs" | "staff">;
   onBackToLeads?: () => void;
   canViewLeads?: boolean;
 }

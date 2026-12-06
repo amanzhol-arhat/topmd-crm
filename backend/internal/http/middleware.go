@@ -36,7 +36,7 @@ func AuthMiddleware(authSvc *service.AuthService) func(http.Handler) http.Handle
 				return
 			}
 
-			principal, err := authSvc.VerifyToken(token)
+			principal, err := authSvc.AuthenticateToken(r.Context(), token)
 			if err != nil {
 				writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "unauthorized"})
 				return
